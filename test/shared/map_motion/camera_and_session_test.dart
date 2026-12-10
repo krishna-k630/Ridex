@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -148,6 +149,82 @@ void main() {
         isTrue,
       );
     });
+
+    test(
+      'without a route for this leg, frames the captain and the pin',
+      () async {
+        final CameraCoordinator c = CameraCoordinator();
+        final FakeCameraDriver d = FakeCameraDriver(phoneViewport);
+        c.attach(d, t0);
+        c.setViewport(phoneViewport, settled: true);
+        const LatLng pickup = LatLng(17.4500, 78.3900);
+        final TrackingScene noRoute = scene(
+          vehicle: pose(northRoad().first, moving: false),
+          route: const <LatLng>[],
+          target: pickup,
+        );
+        await c.onFrame(noRoute, at(1000));
+        expect(d.commands, 0);
+        await c.onFrame(noRoute, at(3100));
+        expect(d.moves, hasLength(1));
+        expect(c.state, CameraTrackingState.routeOverview);
+        expect(
+          allInside(noRoute.framePoints, d.current!, phoneViewport),
+          isTrue,
+        );
+
+        // The captain → pickup route arrives: the overview reframes to it.
+        const List<LatLng> approach = <LatLng>[
+          LatLng(17.4400, 78.3800),
+          LatLng(17.4400, 78.3950),
+          LatLng(17.4500, 78.3950),
+          LatLng(17.4500, 78.3900),
+        ];
+        c.sceneChanged();
+        final TrackingScene withRoute = scene(
+          vehicle: pose(northRoad().first, moving: false),
+          route: approach,
+          target: pickup,
+        );
+        await c.onFrame(withRoute, at(3500));
+        expect(d.animations, hasLength(1));
+        expect(
+          allInside(withRoute.framePoints, d.current!, phoneViewport),
+          isTrue,
+        );
+      },
+    );
+
+    test('a sheet that never reports settled still gets framed', () async {
+      final CameraCoordinator c = CameraCoordinator();
+      final FakeCameraDriver d = FakeCameraDriver(phoneViewport);
+      c.attach(d, t0);
+      c.setViewport(phoneViewport, settled: false);
+      final TrackingScene s = scene(vehicle: pose(northRoad().first));
+      await c.onFrame(s, at(1000));
+      expect(d.commands, 0);
+      await c.onFrame(s, at(2600));
+      expect(d.moves, hasLength(1));
+      expect(c.initialFitComplete, isTrue);
+    });
+
+    test(
+      'a failed native move is retried and never blocks the camera',
+      () async {
+        final CameraCoordinator c = CameraCoordinator();
+        final _FlakyDriver d = _FlakyDriver(phoneViewport, failures: 2);
+        c.attach(d, t0);
+        c.setViewport(phoneViewport, settled: true);
+        final TrackingScene s = scene(vehicle: pose(northRoad().first));
+        await c.onFrame(s, at(33));
+        await c.onFrame(s, at(66));
+        expect(c.initialFitComplete, isFalse);
+        expect(c.busy, isFalse);
+        await c.onFrame(s, at(99));
+        expect(c.initialFitComplete, isTrue);
+        expect(c.state, CameraTrackingState.routeOverview);
+      },
+    );
 
     test('falls back when the platform cannot report screen points', () async {
       final CameraCoordinator c = CameraCoordinator();
@@ -542,4 +619,19 @@ class _NoScreenPointDriver extends FakeCameraDriver {
 
   @override
   Future<Offset?> screenPoint(LatLng point) async => null;
+}
+
+class _FlakyDriver extends FakeCameraDriver {
+  _FlakyDriver(super.viewport, {required this.failures});
+
+  int failures;
+
+  @override
+  Future<void> moveTo(CameraPose pose) async {
+    if (failures > 0) {
+      failures -= 1;
+      throw TimeoutException('moveCamera did not complete');
+    }
+    return super.moveTo(pose);
+  }
 }

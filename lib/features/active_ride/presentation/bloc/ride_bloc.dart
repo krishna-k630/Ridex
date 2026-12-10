@@ -11,6 +11,7 @@ import '../../../../services/location/generate_route_service.dart';
 import '../../../../services/realtime/mock_realtime_service.dart';
 import '../../../../services/realtime/realtime_events.dart';
 import '../../../../services/realtime/realtime_service.dart';
+import '../../../../shared/map_motion/geo_math.dart';
 import '../../../../shared/map_motion/map_animation_config.dart';
 import '../../../../shared/map_motion/location_sample.dart';
 import '../../../../shared/map_motion/location_stream_manager.dart';
@@ -77,6 +78,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   final LocationStreamManager _gate = LocationStreamManager();
   DateTime? _lastPersistAt;
   DateTime? _lastRerouteAt;
+  bool _routeInFlight = false;
+  _Leg? _legRouteFetched;
   DateTime? _rideStartedAt;
   bool _usingLiveSocket = false;
   final RouteProgressController _routeProgress = RouteProgressController();
@@ -142,17 +145,21 @@ class RideBloc extends Bloc<RideEvent, RideState> {
 
     final LatLng driverStart =
         ride.driver?.coordinates ?? ride.pickup.coordinates;
+
+    String? socketError;
+    final bool liveRequired =
+        EnvConfig.hasLiveSocket && !identical(_realtime, _mockRealtime);
+    // Live captain + backend order route: the order route is the trip
+    // (pickup → destination). The approach line is fetched from the
+    // captain's first live fix instead of drawing the trip leg.
     final List<LatLng> approach = usesBackendRoute && tripPoints.length >= 2
-        ? tripPoints
+        ? (liveRequired ? const <LatLng>[] : tripPoints)
         : _repo.approachPath(
             driverStart: driverStart,
             pickup: ride.pickup.coordinates,
             tripRoute: tripPoints,
           );
-
-    String? socketError;
-    final bool liveRequired =
-        EnvConfig.hasLiveSocket && !identical(_realtime, _mockRealtime);
+    _legRouteFetched = null;
     _usingLiveSocket = liveRequired;
     if (liveRequired) {
       _simulator.stop();
@@ -176,7 +183,16 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       );
     }
 
-    final ActiveRide sessionRide = ride.copyWith(routePoints: tripPoints);
+    ActiveRide sessionRide = ride.copyWith(routePoints: tripPoints);
+    if (liveRequired && usesBackendRoute && tripPoints.length >= 2) {
+      // Markers must sit on the backend order's own pickup and destination,
+      // the ends of its route, or the bike and pins disagree with the line.
+      sessionRide = _withPlaces(
+        sessionRide,
+        pickup: tripPoints.first,
+        destination: tripPoints.last,
+      );
+    }
     await _repo.persist(sessionRide);
 
     // Stay on the captain. The route polyline must not pull the camera out.
@@ -402,6 +418,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       etaSeconds: eta,
       sample: event.sample,
     );
+
+    _requestLegRouteIfNeeded(update.coordinates);
 
     emit(
       state.copyWith(
@@ -750,12 +768,12 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       );
       await _repo.persist(updatedRide);
 
+      _legRouteFetched = null;
       emit(
         state.copyWith(
           ride: updatedRide,
-          approachRoute: tripPoints.length >= 2
-              ? tripPoints
-              : state.approachRoute,
+          // Filled from the captain's first live fix (see _onReroute).
+          approachRoute: const <LatLng>[],
           tripRoute: tripPoints,
           usesBackendRoute: usesBackendRoute,
           routeDistanceMeters: routeDistanceMeters,
@@ -801,28 +819,108 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     }
     final DateTime now = DateTime.now();
     final DateTime? last = _lastRerouteAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 20)) {
+    if (!event.force &&
+        last != null &&
+        now.difference(last) < const Duration(seconds: 20)) {
       return;
     }
+    if (_routeInFlight) return;
+    _routeInFlight = true;
     _lastRerouteAt = now;
+    final bool trip = _isTripLeg(state.status);
     try {
       final RouteInfo route = await _generateRoute.fetchRouteFrom(
         orderId: orderId,
         origin: event.from,
       );
-      if (state.status.isTerminal) return;
+      final ActiveRide? ride = state.ride;
+      if (state.status.isTerminal || ride == null) return;
+      if (_isTripLeg(state.status) != trip) return; // stage moved on
+      final List<LatLng> points = route.polylinePoints;
+      if (points.length < 2) return;
+      // Only use the route if it ends where this leg ends. Otherwise the
+      // backend routed to a different place and drawing it would put the
+      // bike on a line that does not lead to the pin.
+      final LatLng target = trip
+          ? ride.destination.coordinates
+          : ride.pickup.coordinates;
+      final double endGap = GeoMath.meters(points.last, target);
+      _legRouteFetched = trip ? _Leg.trip : _Leg.approach;
+      if (endGap > _legEndToleranceMeters) {
+        AppLogger.i(
+          'Ride',
+          'route ignored: ends ${endGap.round()} m from the '
+              '${trip ? 'destination' : 'pickup'}',
+        );
+        return;
+      }
       // The old route stays on screen until this replacement arrives.
       emit(
-        state.copyWith(
-          tripRoute: route.polylinePoints,
-          approachRoute: route.polylinePoints,
-          routeDistanceMeters: route.distanceMeters,
-          routeDurationSeconds: route.durationSeconds,
-        ),
+        trip
+            ? state.copyWith(
+                tripRoute: points,
+                routeDistanceMeters: route.distanceMeters,
+                routeDurationSeconds: route.durationSeconds,
+              )
+            : state.copyWith(
+                approachRoute: points,
+                routeDistanceMeters: route.distanceMeters,
+                routeDurationSeconds: route.durationSeconds,
+              ),
       );
     } catch (error) {
       AppLogger.e('Ride', 'reroute failed', error);
+    } finally {
+      _routeInFlight = false;
     }
+  }
+
+  static const double _legEndToleranceMeters = 300;
+
+  static bool _isTripLeg(RideLifecycleStatus status) =>
+      status == RideLifecycleStatus.rideInProgress ||
+      status == RideLifecycleStatus.rideStarted ||
+      status == RideLifecycleStatus.destinationApproaching ||
+      status == RideLifecycleStatus.destinationReached;
+
+  /// Live mode: once per leg, fetch the road route from the captain's real
+  /// position (captain → pickup, then captain → destination).
+  void _requestLegRouteIfNeeded(LatLng captain) {
+    if (!_usingLiveSocket || !state.usesBackendRoute) return;
+    if (state.status.isTerminal) return;
+    final _Leg leg = _isTripLeg(state.status) ? _Leg.trip : _Leg.approach;
+    if (_legRouteFetched == leg || _routeInFlight) return;
+    add(RideRerouteRequested(captain, force: true));
+  }
+
+  static ActiveRide _withPlaces(
+    ActiveRide ride, {
+    required LatLng pickup,
+    required LatLng destination,
+  }) {
+    return ActiveRide(
+      id: ride.id,
+      pickup: PlaceLocation(
+        id: ride.pickup.id,
+        name: ride.pickup.name,
+        address: ride.pickup.address,
+        coordinates: pickup,
+      ),
+      destination: PlaceLocation(
+        id: ride.destination.id,
+        name: ride.destination.name,
+        address: ride.destination.address,
+        coordinates: destination,
+      ),
+      stops: ride.stops,
+      routePoints: ride.routePoints,
+      vehicle: ride.vehicle,
+      fare: ride.fare,
+      paymentMethod: ride.paymentMethod,
+      status: ride.status,
+      driver: ride.driver,
+      createdAt: ride.createdAt,
+    );
   }
 
   Future<void> _onClear(RideClearSession event, Emitter<RideState> emit) async {
@@ -839,3 +937,5 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     return super.close();
   }
 }
+
+enum _Leg { approach, trip }

@@ -290,20 +290,35 @@ class CameraCoordinator {
     TrackingScene scene,
     DateTime now,
   ) async {
-    if (!_layoutSettled || !scene.hasRoute || scene.stageTarget == null) return;
-    if (scene.vehicle == null) {
+    final Duration waited = now.difference(_attachedAt ?? now);
+    // The sheet normally settles within a few hundred ms. If it keeps
+    // moving, frame with the current measurement rather than never.
+    if (!_layoutSettled && waited < MapAnimationConfig.initialLayoutWait) {
+      return;
+    }
+    if (scene.stageTarget == null &&
+        waited < MapAnimationConfig.initialDataWait) {
+      return;
+    }
+    if (!scene.hasRoute && waited < MapAnimationConfig.initialRouteWait) {
+      // Give the route a moment so the first frame already shows it. Without
+      // one (no route for this leg yet) the captain and the pin are framed.
+      return;
+    }
+    if (scene.vehicle == null && waited < MapAnimationConfig.initialDataWait) {
       // Captain GPS not in yet. Wait a little, then frame the route alone
       // and reframe once the captain appears.
-      final DateTime since = _attachedAt ?? now;
-      if (now.difference(since) < const Duration(seconds: 6)) return;
+      return;
     }
-    final bool ok = await _fit(
-      driver,
-      vp,
-      scene.framePoints,
-      animate: false,
-      trigger: 'initial',
-    );
+    final List<LatLng> points = scene.framePoints;
+    final bool ok;
+    if (points.length >= 2) {
+      ok = await _fit(driver, vp, points, animate: false, trigger: 'initial');
+    } else if (points.length == 1) {
+      ok = await _centerOn(driver, vp, points.single);
+    } else {
+      return;
+    }
     if (!ok) return;
     _initialFitComplete = true;
     _initialFitHadVehicle = scene.vehicle != null;
@@ -413,6 +428,32 @@ class CameraCoordinator {
     } catch (error) {
       TrackingLog.event('camera-error', <String, Object?>{
         'trigger': trigger,
+        'error': error.toString(),
+      });
+      return false;
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<bool> _centerOn(
+    MapCameraDriver driver,
+    MapViewport vp,
+    LatLng point,
+  ) async {
+    final CameraPose pose = CameraPose(
+      target: point,
+      zoom: MapAnimationConfig.defaultTrackingZoom,
+    );
+    _busy = true;
+    try {
+      await driver.moveTo(pose);
+      _camera = pose;
+      _log('initial-single-point', pose, vp);
+      return true;
+    } catch (error) {
+      TrackingLog.event('camera-error', <String, Object?>{
+        'trigger': 'initial-single-point',
         'error': error.toString(),
       });
       return false;

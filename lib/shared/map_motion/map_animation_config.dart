@@ -72,10 +72,20 @@ abstract final class MapAnimationConfig {
   static const double overviewMarginPx = 28;
 
   /// Overview shown for at least this long before auto-follow takes over.
+  /// Initial fit: longest wait for the bottom sheet to settle.
+  static const Duration initialLayoutWait = Duration(milliseconds: 2500);
+
+  /// Initial fit: longest wait for the road route before framing the
+  /// captain and the pin alone.
+  static const Duration initialRouteWait = Duration(seconds: 3);
+
+  /// Initial fit: longest wait for the captain's first fix.
+  static const Duration initialDataWait = Duration(seconds: 6);
+
   static const Duration minOverviewTime = Duration(milliseconds: 2500);
 
   /// Movement needed before the first switch to follow.
-  static const double followStartMeters = 20;
+  static const double followStartMeters = 30;
   static const double followStartSpeedMps = 2;
 
   /// Overview maintenance runs at most this often.
