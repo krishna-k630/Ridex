@@ -107,4 +107,52 @@ void main() {
       lessThan(0.5),
     );
   });
+
+  test('publisher holds a position then jumps 70 m: bike rides there, '
+      'no snap', () {
+    final VehicleMotionController motion = VehicleMotionController(
+      RouteProgressController(),
+    );
+    final DateTime phone0 = DateTime.utc(2026, 12, 10, 7);
+    // Same position every 2 s for 20 s, then 70 m south in one fix.
+    for (int i = 0; i <= 10; i++) {
+      final DateTime t = phone0.add(Duration(seconds: i * 2));
+      motion.ingest(
+        toSample(
+          parsePartnerLocation(
+            payload(17.49796, 78.3801, 1796887175582 + i * 2000),
+          )!,
+          t,
+        ),
+        t,
+      );
+      motion.tick(t.add(const Duration(milliseconds: 1900)));
+    }
+    final DateTime jumpAt = phone0.add(const Duration(seconds: 22));
+    motion.ingest(
+      toSample(
+        parsePartnerLocation(
+          payload(17.49733, 78.3801, 1796887175582 + 22000),
+        )!,
+        jumpAt,
+      ),
+      jumpAt,
+    );
+    expect(motion.currentGlideMs, greaterThanOrEqualTo(4500));
+    double maxFrame = 0;
+    LatLng prev = motion.pose!.position;
+    for (int ms = 16; ms <= 7000; ms += 16) {
+      motion.tick(jumpAt.add(Duration(milliseconds: ms)));
+      final LatLng now = motion.pose!.position;
+      final double d = GeoMath.meters(prev, now);
+      if (d > maxFrame) maxFrame = d;
+      prev = now;
+    }
+    // ≤ 15 m/s → at most ~0.25 m per 16 ms frame (ease-in peak a bit more).
+    expect(maxFrame, lessThan(0.6));
+    expect(
+      GeoMath.meters(prev, const LatLng(17.49733, 78.3801)),
+      lessThan(0.5),
+    );
+  });
 }

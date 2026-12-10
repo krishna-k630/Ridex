@@ -32,6 +32,12 @@ abstract final class MapAnimationConfig {
   /// next fix instead of stopping after 3 s and waiting.
   static const int maxGlideMs = 12000;
 
+  /// A catch-up step is never drawn faster than this (≈ 54 km/h).
+  static const double maxCatchUpSpeedMps = 15;
+
+  /// Catch-up pacing applies when the fix reports a speed below this.
+  static const double catchUpBelowSpeedMps = 3;
+
   /// Receive gaps inside this range update the measured interval.
   static const int maxMeasuredGapMs = 20000;
 

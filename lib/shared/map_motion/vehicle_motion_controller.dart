@@ -186,7 +186,20 @@ class VehicleMotionController {
     final _Ease ease = stopping
         ? _easeOutCubic
         : (fromRest ? _easeInLinear : _linear);
-    final int duration = (_intervalEmaMs * MapAnimationConfig.glideStretch)
+    // Normally the glide spans the fix interval. When a publisher holds one
+    // position and then catches up in a big step, the bike would cover that
+    // step in a couple of seconds; instead it travels it at a believable
+    // speed so the catch-up still looks like riding, not a jump.
+    // Only when the publisher itself says it is (nearly) stopped: a real
+    // fast vehicle reports its speed and keeps the normal interval glide.
+    final bool lowReportedSpeed =
+        s.speedMps != null &&
+        s.speedMps! < MapAnimationConfig.catchUpBelowSpeedMps;
+    final double catchUpMs = lowReportedSpeed
+        ? jump / MapAnimationConfig.maxCatchUpSpeedMps * 1000
+        : 0;
+    final int duration = math
+        .max(_intervalEmaMs * MapAnimationConfig.glideStretch, catchUpMs)
         .round()
         .clamp(MapAnimationConfig.minGlideMs, MapAnimationConfig.maxGlideMs)
         .toInt();
