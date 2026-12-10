@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/config/env_config.dart';
@@ -61,6 +62,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     on<RideLocatePartnerRequested>(_onLocatePartner);
     on<RideClearSession>(_onClear);
     on<RideRerouteRequested>(_onReroute);
+    on<RideDebugReplayToggled>(_onDebugReplay);
   }
 
   final ActiveRideRepository _repo;
@@ -78,6 +80,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   final LocationStreamManager _gate = LocationStreamManager();
   DateTime? _lastPersistAt;
   DateTime? _lastRerouteAt;
+  Timer? _replayTimer;
   bool _routeInFlight = false;
   _Leg? _legRouteFetched;
   DateTime? _rideStartedAt;
@@ -294,6 +297,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
         'GPS ignored: rideId mismatch remote=${update.rideId}',
       );
       return;
+    }
+    if (_replayTimer != null && !update.eventId.startsWith(_replayPrefix)) {
+      return; // real fixes paused while the debug replay runs
     }
     final LocationSample sample = update.toSample();
     if (_gate.offer(sample) != null) return;
@@ -876,6 +882,64 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   }
 
   static const double _legEndToleranceMeters = 300;
+  static const String _replayPrefix = 'debug-replay-';
+
+  void _onDebugReplay(RideDebugReplayToggled event, Emitter<RideState> emit) {
+    if (kReleaseMode) return;
+    if (_replayTimer != null) {
+      _stopReplay();
+      emit(state.copyWith(debugReplay: false, message: 'Replay stopped'));
+      return;
+    }
+    final List<LatLng> path = state.activePolyline.length >= 2
+        ? state.activePolyline
+        : state.previewPolyline;
+    if (path.length < 2) {
+      emit(state.copyWith(message: 'Replay needs a route on the map'));
+      return;
+    }
+    final RouteGeometry geometry = RouteGeometry(path);
+    final String rideId = _activeOrderId ?? state.ride?.id ?? '';
+    // Same rhythm as the web GPS page: a fix every 2 s at ~25 km/h, with
+    // ±3 m GPS-like noise, all through the normal gate and motion code.
+    const double speed = 7;
+    const int everyMs = 2000;
+    double along = 0;
+    int seq = 0;
+    _gate.reset();
+    _replayTimer = Timer.periodic(const Duration(milliseconds: everyMs), (t) {
+      if (along > geometry.length) {
+        _stopReplay();
+        add(const RideDebugReplayToggled());
+        return;
+      }
+      seq += 1;
+      final LatLng p = geometry.pointAt(along);
+      final double noise = ((seq * 37) % 7 - 3) / 111320;
+      final DateTime now = DateTime.now();
+      _onGpsUpdate(
+        DriverLocationUpdate(
+          rideId: rideId,
+          eventId: '$_replayPrefix$seq',
+          coordinates: LatLng(p.latitude + noise, p.longitude),
+          headingDegrees: geometry.bearingAt(along),
+          speedMps: speed,
+          accuracyMeters: 8,
+          timestamp: now,
+          sequence: 0,
+          receivedAt: now,
+        ),
+      );
+      along += speed * everyMs / 1000;
+    });
+    emit(state.copyWith(debugReplay: true, message: 'Debug replay started'));
+  }
+
+  void _stopReplay() {
+    _replayTimer?.cancel();
+    _replayTimer = null;
+    _gate.reset();
+  }
 
   static bool _isTripLeg(RideLifecycleStatus status) =>
       status == RideLifecycleStatus.rideInProgress ||
@@ -933,6 +997,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
 
   @override
   Future<void> close() async {
+    _replayTimer?.cancel();
     await _detachStreams();
     return super.close();
   }

@@ -107,3 +107,9 @@ class RideRerouteRequested extends RideEvent {
   @override
   List<Object?> get props => [from, force];
 }
+
+/// Debug builds only: drive the bike along the current route with
+/// synthetic fixes through the normal pipeline, to check motion indoors.
+class RideDebugReplayToggled extends RideEvent {
+  const RideDebugReplayToggled();
+}
