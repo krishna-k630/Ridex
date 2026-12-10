@@ -96,10 +96,14 @@ class RideClearSession extends RideEvent {
 
 /// The live map detected a real route deviation at [from].
 class RideRerouteRequested extends RideEvent {
-  const RideRerouteRequested(this.from);
+  const RideRerouteRequested(this.from, {this.force = false});
 
   final LatLng from;
 
+  /// Skip the 20 s throttle: the route for this leg has not been fetched
+  /// from the captain's position yet.
+  final bool force;
+
   @override
-  List<Object?> get props => [from];
+  List<Object?> get props => [from, force];
 }

@@ -170,7 +170,12 @@ class TrackingSessionManager {
     _fastSamples = speed >= MapAnimationConfig.followStartSpeedMps
         ? _fastSamples + 1
         : 0;
-    if (moved >= MapAnimationConfig.followStartMeters || _fastSamples >= 2) {
+    // Indoor GPS wanders by tens of metres; that is not the captain riding.
+    final double needed = math.max(
+      MapAnimationConfig.followStartMeters,
+      s.accuracyMeters * 2,
+    );
+    if (moved >= needed || _fastSamples >= 3) {
       _travelling = true;
       TrackingLog.event('movement-started', <String, Object?>{
         'movedM': moved,

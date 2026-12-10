@@ -46,9 +46,7 @@ class RideState extends Equatable {
   final bool rideMissing;
 
   List<LatLng> get activePolyline {
-    // Backend order route always wins so Locate Partner / generate-route
-    // polylines are not replaced by a short approach stub.
-    if (usesBackendRoute && tripRoute.length >= 2) return tripRoute;
+    // Trip leg: pickup → destination. Approach leg: captain → pickup.
     if (status == RideLifecycleStatus.rideInProgress ||
         status == RideLifecycleStatus.rideStarted ||
         status == RideLifecycleStatus.destinationApproaching ||
@@ -56,6 +54,10 @@ class RideState extends Equatable {
       return tripRoute;
     }
     if (approachRoute.length >= 2) return approachRoute;
+    // A backend order route runs pickup → destination. Drawing it while the
+    // captain is still coming to the pickup puts the bike on the wrong leg,
+    // so the approach shows no line until a captain → pickup route exists.
+    if (usesBackendRoute) return const <LatLng>[];
     return tripRoute;
   }
 

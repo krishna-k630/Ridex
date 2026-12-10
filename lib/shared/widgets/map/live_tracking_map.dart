@@ -588,19 +588,24 @@ class _GoogleCameraDriver implements MapCameraDriver {
         ),
       );
 
+  // Every native call has a timeout: a call that never completes (map not
+  // laid out yet, platform view paused) must not freeze the camera forever.
   @override
-  Future<void> moveTo(CameraPose pose) => _controller.moveCamera(_update(pose));
+  Future<void> moveTo(CameraPose pose) => _controller
+      .moveCamera(_update(pose))
+      .timeout(const Duration(milliseconds: 1500));
 
   @override
-  Future<void> animateTo(CameraPose pose, Duration duration) =>
-      _controller.animateCamera(_update(pose), duration: duration);
+  Future<void> animateTo(CameraPose pose, Duration duration) => _controller
+      .animateCamera(_update(pose), duration: duration)
+      .timeout(duration + const Duration(milliseconds: 1500));
 
   @override
   Future<Offset?> screenPoint(LatLng point) async {
     try {
-      final gmaps.ScreenCoordinate c = await _controller.getScreenCoordinate(
-        gmaps.LatLng(point.latitude, point.longitude),
-      );
+      final gmaps.ScreenCoordinate c = await _controller
+          .getScreenCoordinate(gmaps.LatLng(point.latitude, point.longitude))
+          .timeout(const Duration(milliseconds: 800));
       // Android reports physical pixels; iOS reports points.
       final double ratio = defaultTargetPlatform == TargetPlatform.android
           ? _pixelRatio()
