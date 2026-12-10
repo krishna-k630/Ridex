@@ -6,10 +6,10 @@ abstract final class MapAnimationConfig {
   // ---- Location filtering (customer side) ----
 
   /// Fixes worse than this are dropped once a usable fix is known.
-  static const double maxAcceptedAccuracyMeters = 50;
+  static const double maxAcceptedAccuracyMeters = 80;
 
   /// The first fix of a session may be coarser, so the bike can appear at all.
-  static const double maxFirstFixAccuracyMeters = 100;
+  static const double maxFirstFixAccuracyMeters = 150;
 
   /// Implied speed above this (≈ 200 km/h) is treated as a GPS jump.
   static const double maxPlausibleSpeedMps = 55;
@@ -17,15 +17,23 @@ abstract final class MapAnimationConfig {
   /// Small moves are allowed even at high implied speed (two fixes 1 ms apart).
   static const double jumpFloorMeters = 100;
 
-  /// No sample for this long shows the stale-location indicator.
-  static const Duration staleAfter = Duration(seconds: 10);
+  /// No sample for this long shows the stale-location indicator. Some
+  /// publishers (the web GPS page) send every ~10 s, so this sits well above
+  /// that to avoid flashing "delayed" between normal fixes.
+  static const Duration staleAfter = Duration(seconds: 25);
 
   // ---- Vehicle motion ----
 
   /// Starting guess for the publish interval until real gaps are measured.
   static const int defaultSampleIntervalMs = 2000;
   static const int minGlideMs = 350;
-  static const int maxGlideMs = 3200;
+
+  /// Long enough to cover a 10 s publisher: the bike keeps moving until the
+  /// next fix instead of stopping after 3 s and waiting.
+  static const int maxGlideMs = 12000;
+
+  /// Receive gaps inside this range update the measured interval.
+  static const int maxMeasuredGapMs = 20000;
 
   /// The glide lasts slightly longer than the measured gap, so the next fix
   /// normally arrives while the bike is still moving (no stop-start pauses).

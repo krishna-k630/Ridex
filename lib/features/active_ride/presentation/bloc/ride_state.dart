@@ -61,6 +61,15 @@ class RideState extends Equatable {
     return tripRoute;
   }
 
+  /// While the captain is coming to the pickup on a backend order, the
+  /// order's pickup → destination route is shown as context (not tracked),
+  /// so the customer always sees their trip.
+  List<LatLng> get previewPolyline {
+    if (!usesBackendRoute || tripRoute.length < 2) return const <LatLng>[];
+    if (identical(activePolyline, tripRoute)) return const <LatLng>[];
+    return tripRoute;
+  }
+
   String? get rideDurationLabel {
     final DateTime? started = rideStartedAt;
     if (started == null) return null;

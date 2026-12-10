@@ -29,6 +29,7 @@ class LiveTrackingMap extends StatefulWidget {
   const LiveTrackingMap({
     super.key,
     required this.route,
+    this.previewRoute = const <LatLng>[],
     required this.stage,
     required this.initialTarget,
     this.sample,
@@ -44,6 +45,10 @@ class LiveTrackingMap extends StatefulWidget {
   });
 
   final List<LatLng> route;
+
+  /// Shown for context only, never used for progress or bike matching: the
+  /// trip route while the captain is still coming to the pickup.
+  final List<LatLng> previewRoute;
   final TrackingStage stage;
 
   /// Where the hidden map starts before the first real fit.
@@ -120,6 +125,7 @@ class _LiveTrackingMapState extends State<LiveTrackingMap>
     _session.destination = widget.destination;
     _session.setStage(widget.stage);
     _session.setRoute(widget.route);
+    _session.previewRoute = widget.previewRoute;
     _appliedPadding = widget.obstructions;
     _ticker = createTicker(_onTick);
     final LocationSample? sample = widget.sample;
@@ -174,6 +180,12 @@ class _LiveTrackingMapState extends State<LiveTrackingMap>
     }
     if (!identical(widget.route, oldWidget.route) &&
         _session.setRoute(widget.route)) {
+      _routeDirty = true;
+      _pendingPose = true;
+    }
+    if (!identical(widget.previewRoute, oldWidget.previewRoute)) {
+      _session.previewRoute = widget.previewRoute;
+      _session.camera.sceneChanged();
       _routeDirty = true;
       _pendingPose = true;
     }
@@ -330,7 +342,10 @@ class _LiveTrackingMapState extends State<LiveTrackingMap>
                 MapAnimationConfig.polylineIntervalMs &&
             (along - (_polylineAlong ?? -1)).abs() >= 1.5);
     if (polylineDue) {
-      _polylines = _buildPolylines(_session.remainingRoute());
+      _polylines = <gmaps.Polyline>{
+        ..._buildPreview(_session.previewRoute),
+        ..._buildPolylines(_session.remainingRoute()),
+      };
       _polylineAlong = along;
       _lastPolylineAt = now;
       _routeDirty = false;
@@ -349,6 +364,22 @@ class _LiveTrackingMapState extends State<LiveTrackingMap>
         'cameraState': _session.camera.state.name,
       };
     });
+  }
+
+  Set<gmaps.Polyline> _buildPreview(List<LatLng> points) {
+    if (points.length < 2) return <gmaps.Polyline>{};
+    return <gmaps.Polyline>{
+      gmaps.Polyline(
+        polylineId: const gmaps.PolylineId('preview_route'),
+        points: points.map(_g).toList(growable: false),
+        color: const Color(0x992563EB),
+        width: MapAnimationConfig.routeWidth - 2,
+        startCap: gmaps.Cap.roundCap,
+        endCap: gmaps.Cap.roundCap,
+        jointType: gmaps.JointType.round,
+        zIndex: 0,
+      ),
+    };
   }
 
   Set<gmaps.Polyline> _buildPolylines(List<LatLng> points) {

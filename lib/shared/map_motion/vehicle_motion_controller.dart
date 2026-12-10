@@ -103,7 +103,7 @@ class VehicleMotionController {
     final DateTime? lastReceive = _lastReceive;
     if (lastReceive != null) {
       final double gap = now.difference(lastReceive).inMilliseconds.toDouble();
-      if (gap >= 250 && gap <= 8000) {
+      if (gap >= 250 && gap <= MapAnimationConfig.maxMeasuredGapMs) {
         _intervalEmaMs = _intervalMeasured
             ? _intervalEmaMs * 0.7 + gap * 0.3
             : gap;
@@ -118,11 +118,16 @@ class VehicleMotionController {
         : (s.timestamp.difference(previous.timestamp).inMilliseconds / 1000)
               .clamp(0.2, 60)
               .toDouble();
-    final double speed =
-        s.speedMps ??
-        (previous == null
-            ? 0
-            : GeoMath.meters(previous.position, s.position) / secondsSinceLast);
+    final double derived = previous == null
+        ? 0
+        : GeoMath.meters(previous.position, s.position) / secondsSinceLast;
+    // Browser and some phone GPS report ~0 speed while moving. The parked
+    // test trusts the reported speed (derived speed is noisy at rest), but
+    // the glide uses the larger one so a moving bike never eases to a stop
+    // between fixes.
+    final double reported = s.speedMps ?? derived;
+    final double parkedSpeed = reported.isFinite ? math.max(0, reported) : 0;
+    final double speed = math.max(s.speedMps ?? 0, derived);
     _speed = speed.isFinite ? math.max(0, speed) : 0;
     _lastSample = s;
 
@@ -151,7 +156,7 @@ class VehicleMotionController {
     final LatLng end = _glide?.toPos ?? current;
     final double displacement = GeoMath.meters(end, target);
     final bool parked =
-        _speed < MapAnimationConfig.stationarySpeedMps &&
+        parkedSpeed < MapAnimationConfig.stationarySpeedMps &&
         displacement <
             math.max(
               MapAnimationConfig.stationaryMeters,
