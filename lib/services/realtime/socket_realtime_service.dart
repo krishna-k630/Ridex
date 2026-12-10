@@ -5,7 +5,6 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/config/env_config.dart';
 import '../../core/utils/app_logger.dart';
-import '../../shared/models/lat_lng.dart';
 import 'location_update_parser.dart';
 import 'realtime_events.dart';
 import 'realtime_service.dart';
@@ -29,7 +28,6 @@ class SocketRealtimeService implements RealtimeService {
   int _sequence = 0;
   bool _listenersBound = false;
   final List<void Function()> _disposers = [];
-  final Map<String, int> _recentLocationFingerprints = {};
 
   /// Partner captain emits `delivery:location`; customer brief uses
   /// `location:update`. Listen to both (and common aliases).
@@ -92,8 +90,9 @@ class SocketRealtimeService implements RealtimeService {
     _statusController.add(RealtimeConnectionStatus.connecting);
 
     final String url = EnvConfig.socketUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final List<String> transports =
-        EnvConfig.isNgrokHost ? <String>['websocket'] : <String>['websocket', 'polling'];
+    final List<String> transports = EnvConfig.isNgrokHost
+        ? <String>['websocket']
+        : <String>['websocket', 'polling'];
     AppLogger.i(
       'Socket',
       'Connecting to $url transports=$transports authToken=${authToken.isNotEmpty}',
@@ -194,7 +193,7 @@ class SocketRealtimeService implements RealtimeService {
     );
 
     _disposers.add(
-      socket.onReconnect((_) {
+      socket.onReconnectAttempt((_) {
         _statusController.add(RealtimeConnectionStatus.reconnecting);
       }),
     );
@@ -203,7 +202,16 @@ class SocketRealtimeService implements RealtimeService {
       socket.onDisconnect((reason) {
         AppLogger.i('Socket', 'DISCONNECT reason=$reason');
         _connected = false;
-        _statusController.add(RealtimeConnectionStatus.disconnected);
+        // Socket.IO reconnects by itself unless the disconnect was deliberate.
+        final bool deliberate =
+            reason == 'io client disconnect' ||
+            reason == 'io server disconnect';
+        _statusController.add(
+          deliberate
+              ? RealtimeConnectionStatus.disconnected
+              : RealtimeConnectionStatus.reconnecting,
+        );
+        if (reason == 'io server disconnect') socket.connect();
       }),
     );
 
@@ -257,99 +265,35 @@ class SocketRealtimeService implements RealtimeService {
       'room:joined',
       'order:joined',
     ]) {
-      _disposers.add(
-        socket.on(name, (data) => _onRideEvent(name, data)),
-      );
+      _disposers.add(socket.on(name, (data) => _onRideEvent(name, data)));
     }
 
+    // Debug visibility only. Location events are handled once, by their
+    // named listener above; routing them here too delivered every fix twice.
     void anyHandler(String event, [dynamic data]) {
-      final dynamic payload =
-          data is List && data.length == 1 ? data.first : data;
-      AppLogger.i('Socket', 'ANY $event => $payload');
-      if (_locationEventNames.contains(event) ||
-          event.toLowerCase().contains('location')) {
-        _onLocationPayload(payload, source: 'onAny:$event');
-      }
-      if (event == 'tracking:snapshot') {
-        _onLocationPayload(payload, source: 'onAny:tracking:snapshot');
-      }
-      if (event == 'partner:order:details' ||
-          event == 'customer:order:details') {
-        _onRideEvent(event, payload);
-        _seedFromOrderDetails(payload);
-      }
+      AppLogger.i('Socket', 'ANY $event');
     }
 
     socket.onAny(anyHandler);
     _disposers.add(() => socket.offAny(anyHandler));
   }
 
-  /// Use pickup/source coords from order-details as a one-shot bike seed.
-  void _seedFromOrderDetails(dynamic data) {
-    final Map<String, dynamic>? map = _asMap(data);
-    if (map == null) return;
-    final Map<String, dynamic>? source =
-        _asMap(map['source']) ?? _asMap(map['pickup']);
-    final double? lat = _toDouble(source?['lat'] ?? source?['latitude']);
-    final double? lng = _toDouble(source?['lng'] ?? source?['longitude']);
-    if (lat == null || lng == null) return;
-    final String rideId =
-        (map['orderId'] ?? _joinedRideId ?? '').toString();
-    AppLogger.i(
-      'Socket',
-      'order-details seed → bike lat=$lat lng=$lng orderId=$rideId',
-    );
-    if (!_locationController.isClosed) {
-      _locationController.add(
-        DriverLocationUpdate(
-          rideId: rideId.isEmpty ? (_joinedRideId ?? '') : rideId,
-          eventId: _uuid.v4(),
-          coordinates: LatLng(lat, lng),
-          headingDegrees: 0,
-          speedMps: 0,
-          accuracyMeters: 0,
-          timestamp: DateTime.now(),
-          sequence: 0,
-        ),
-      );
-    }
-  }
-
   void _onLocationPayload(dynamic data, {String source = 'on'}) {
-    final dynamic unwrapped =
-        data is List && data.isNotEmpty ? data.first : data;
-    final String dedupeKey = '${unwrapped.hashCode}';
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int? lastMs = _recentLocationFingerprints[dedupeKey];
-    if (lastMs != null && nowMs - lastMs < 100) {
-      return;
-    }
-    _recentLocationFingerprints[dedupeKey] = nowMs;
-    if (_recentLocationFingerprints.length > 40) {
-      _recentLocationFingerprints
-          .remove(_recentLocationFingerprints.keys.first);
-    }
-
+    final DateTime receivedAt = DateTime.now();
+    final dynamic unwrapped = data is List && data.isNotEmpty
+        ? data.first
+        : data;
     _logLocationUpdate(unwrapped, source: source);
     final ParsedPartnerLocation? parsed = parsePartnerLocation(unwrapped);
     if (parsed == null) {
-      AppLogger.e('Socket', 'location payload missing lat/lng: $unwrapped');
+      AppLogger.e('Socket', 'location payload missing lat/lng');
       return;
     }
 
-    final String rideId = parsed.orderId ?? _joinedRideId ?? '';
-    final int sequence = ++_sequence;
-
-    AppLogger.i(
-      'Socket',
-      'BIKE MOVE lat=${parsed.coordinates.latitude} '
-      'lng=${parsed.coordinates.longitude} '
-      'heading=${parsed.headingDegrees} speed=${parsed.speedMps} '
-      'accuracy=${parsed.accuracyMeters} '
-      'timestamp=${parsed.timestamp.toIso8601String()} '
-      'orderId=$rideId seq=$sequence ($source)',
-    );
-
+    // The rideId stays empty when the payload has none; the BLoC treats that
+    // as the joined room. Ordering and duplicates are decided downstream by
+    // GPS timestamp and the publisher's sequence, never by a local counter.
+    final String rideId = parsed.orderId ?? '';
     if (!_locationController.isClosed) {
       _locationController.add(
         DriverLocationUpdate(
@@ -360,15 +304,20 @@ class SocketRealtimeService implements RealtimeService {
           speedMps: parsed.speedMps,
           accuracyMeters: parsed.accuracyMeters,
           timestamp: parsed.timestamp,
-          sequence: sequence,
+          sequence: parsed.sequence ?? 0,
+          captainId: parsed.captainId,
+          hasHeading: parsed.hasHeading,
+          hasSpeed: parsed.hasSpeed,
+          receivedAt: receivedAt,
         ),
       );
     }
   }
 
   void _onRideEvent(String name, dynamic data) {
-    final dynamic unwrapped =
-        data is List && data.isNotEmpty ? data.first : data;
+    final dynamic unwrapped = data is List && data.isNotEmpty
+        ? data.first
+        : data;
     final Map<String, dynamic> map = _asMap(unwrapped) ?? {};
     final String rideId =
         (map['orderId'] ?? map['rideId'] ?? _joinedRideId ?? '').toString();
@@ -378,7 +327,8 @@ class SocketRealtimeService implements RealtimeService {
         name: name,
         rideId: rideId,
         eventId: (map['eventId'] ?? _uuid.v4()).toString(),
-        timestamp: DateTime.tryParse(map['timestamp']?.toString() ?? '') ??
+        timestamp:
+            DateTime.tryParse(map['timestamp']?.toString() ?? '') ??
             DateTime.now(),
         sequence: _toInt(map['sequence']) ?? ++_sequence,
         payload: map,
@@ -417,27 +367,22 @@ class SocketRealtimeService implements RealtimeService {
 
     AppLogger.i('Socket', 'JOIN order:track:join payload=$payload');
 
+    // Each join event once. The previous version sent customer:order:join
+    // three times per (re)connect.
     socket.emit('order:track:join', {'orderId': rideId});
-    socket.emit('customer:order:join', payload);
-    socket.emit('customer:order:join', {'orderId': rideId});
     socket.emit('order:join', payload);
     socket.emit('ride:join', {
       'orderId': rideId,
       'rideId': rideId,
       'customerId': EnvConfig.backendCustomerId,
     });
-
-    try {
-      socket.emitWithAck(
-        'customer:order:join',
-        payload,
-        ack: (dynamic response) {
-          AppLogger.i('Socket', 'JOIN ACK customer:order:join => $response');
-        },
-      );
-    } catch (error) {
-      AppLogger.e('Socket', 'emitWithAck unavailable', error);
-    }
+    socket.emitWithAck(
+      'customer:order:join',
+      payload,
+      ack: (dynamic response) {
+        AppLogger.i('Socket', 'JOIN ACK customer:order:join => $response');
+      },
+    );
 
     AppLogger.i(
       'Socket',
@@ -449,7 +394,10 @@ class SocketRealtimeService implements RealtimeService {
   Future<void> leaveRideRoom(String rideId) async {
     if (_joinedRideId == rideId) _joinedRideId = null;
     _socket?.emit('ride:leave', {'orderId': rideId, 'rideId': rideId});
-    _socket?.emit('order:leave', {'orderId': rideId, 'customerId': EnvConfig.backendCustomerId});
+    _socket?.emit('order:leave', {
+      'orderId': rideId,
+      'customerId': EnvConfig.backendCustomerId,
+    });
     _socket?.emit('customer:order:leave', {
       'orderId': rideId,
       'customerId': EnvConfig.backendCustomerId,
@@ -466,14 +414,14 @@ class SocketRealtimeService implements RealtimeService {
     AppLogger.i(
       'Socket',
       'location:update ($source) {\n'
-      '  latitude: ${gps['latitude']},\n'
-      '  longitude: ${gps['longitude']},\n'
-      '  accuracy: ${gps['accuracy']},\n'
-      '  heading: ${gps['heading']},\n'
-      '  speed: ${gps['speed']},\n'
-      '  timestamp: ${gps['timestamp']},\n'
-      '  receivedAt: ${gps['receivedAt']}\n'
-      '}',
+          '  latitude: ${gps['latitude']},\n'
+          '  longitude: ${gps['longitude']},\n'
+          '  accuracy: ${gps['accuracy']},\n'
+          '  heading: ${gps['heading']},\n'
+          '  speed: ${gps['speed']},\n'
+          '  timestamp: ${gps['timestamp']},\n'
+          '  receivedAt: ${gps['receivedAt']}\n'
+          '}',
     );
   }
 
@@ -482,13 +430,6 @@ class SocketRealtimeService implements RealtimeService {
     if (value is Map) {
       return value.map((key, val) => MapEntry(key.toString(), val));
     }
-    return null;
-  }
-
-  double? _toDouble(dynamic value) {
-    if (value is double) return value;
-    if (value is num) return value.toDouble();
-    if (value is String) return double.tryParse(value);
     return null;
   }
 

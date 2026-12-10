@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/scheduler.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:material_ui/material_ui.dart';
 
@@ -8,11 +7,6 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_shadows.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/utils/app_logger.dart';
-import '../../map_motion/live_camera_session.dart';
-import '../../map_motion/live_follow_camera.dart';
-import '../../map_motion/map_animation_config.dart';
-import '../../map_motion/tracking_camera.dart';
-import '../../map_motion/tracking_session.dart';
 import '../../models/lat_lng.dart';
 import '../../models/map_camera.dart';
 import '../../models/place_location.dart';
@@ -31,17 +25,8 @@ class GoogleMapView extends StatefulWidget {
     this.pinPosition,
     this.driverPosition,
     this.driverHeadingDegrees,
-    this.driverSpeedMps = 0,
-    this.driverAccuracyMeters = 12,
     this.vehicleKind = MapVehicleKind.bike,
-    this.smoothDriverMotion = false,
-    this.trimTraveledRoute = false,
     this.fitPadding = 72,
-    this.followEpoch = 0,
-    this.mapPadding = EdgeInsets.zero,
-    this.visibleMapHeight = 520,
-    this.rideStarted = false,
-    this.cameraStage,
     this.onMapTap,
     this.onRecenter,
     this.onCameraIdle,
@@ -63,31 +48,10 @@ class GoogleMapView extends StatefulWidget {
   final LatLng? pinPosition;
   final LatLng? driverPosition;
   final double? driverHeadingDegrees;
-  final double driverSpeedMps;
-  final double driverAccuracyMeters;
   final MapVehicleKind vehicleKind;
 
-  /// Glide the captain between GPS fixes. Off for home, search, and booking maps.
-  final bool smoothDriverMotion;
-
-  /// Shorten the drawn route behind the captain. The original [route] is kept.
-  final bool trimTraveledRoute;
   final double fitPadding;
 
-  /// Increments when Locate Partner should resume follow and focus the captain.
-  final int followEpoch;
-
-  /// Insets the live camera so the captain stays in the area not covered by the sheet.
-  final EdgeInsets mapPadding;
-
-  /// Height of the map that is not covered by the header or bottom sheet.
-  final double visibleMapHeight;
-
-  /// After the customer is picked up, frame the destination instead of pickup.
-  final bool rideStarted;
-
-  /// Changes when the ride stage changes so the remaining route is framed once.
-  final Object? cameraStage;
   final ValueChanged<LatLng>? onMapTap;
   final VoidCallback? onRecenter;
   final VoidCallback? onCameraIdle;
@@ -105,60 +69,27 @@ class GoogleMapView extends StatefulWidget {
   State<GoogleMapView> createState() => _GoogleMapViewState();
 }
 
-class _GoogleMapViewState extends State<GoogleMapView>
-    with TickerProviderStateMixin {
+/// Static and booking maps (home, search, booking, picker). Live ride
+/// tracking uses [LiveTrackingMap] instead.
+class _GoogleMapViewState extends State<GoogleMapView> {
   gmaps.GoogleMapController? _controller;
   bool _updatingFromParent = false;
   bool _gestureActive = false;
   bool _mapReady = false;
   bool _mapTimedOut = false;
   List<LatLng> _lastFittedRoute = const [];
-  final TrackingSession _motion = TrackingSession();
-  Ticker? _motionTicker;
-  bool _userExploring = false;
-  bool _focusedDriver = false;
   bool _cameraProgrammatic = false;
-  final LiveCameraSession _cameraSession = LiveCameraSession();
-  final LiveFollowCamera _follow = LiveFollowCamera();
-  bool _framedCaptain = false;
-  DateTime? _lastGpsAt;
-  String? _fitWhenReady;
-  Timer? _sheetFitTimer;
-  LatLng? _renderedDriver;
-  double _renderedHeading = 0;
-  List<LatLng>? _renderedRoute;
   MapVehicleKind _loadedKind = MapVehicleKind.bike;
-  bool _captainIconReady = false;
   gmaps.BitmapDescriptor _captainIcon = MapMarkerIcons.bikeOrFallback;
-  gmaps.BitmapDescriptor _pickupIcon =
-      gmaps.BitmapDescriptor.defaultMarkerWithHue(
-    gmaps.BitmapDescriptor.hueAzure,
-  );
-  gmaps.BitmapDescriptor _dropIcon =
-      gmaps.BitmapDescriptor.defaultMarkerWithHue(
-    gmaps.BitmapDescriptor.hueRed,
-  );
+  gmaps.BitmapDescriptor _pickupIcon = gmaps
+      .BitmapDescriptor.defaultMarkerWithHue(gmaps.BitmapDescriptor.hueAzure);
+  gmaps.BitmapDescriptor _dropIcon = gmaps
+      .BitmapDescriptor.defaultMarkerWithHue(gmaps.BitmapDescriptor.hueRed);
 
   @override
   void initState() {
     super.initState();
     _loadMarkerIcons();
-    if (widget.smoothDriverMotion) {
-      _motion.setRoute(widget.route);
-      final LatLng? next = widget.driverPosition;
-      if (next != null) {
-        _motion.ingest(
-          next: next,
-          headingDegrees: widget.driverHeadingDegrees ?? 0,
-          speedMps: widget.driverSpeedMps,
-          accuracyMeters: widget.driverAccuracyMeters,
-          now: DateTime.now(),
-        );
-        _renderedDriver = _motion.position;
-        _renderedHeading = _motion.heading;
-        if (widget.trimTraveledRoute) _renderedRoute = _motion.remaining;
-      }
-    }
     Future<void>.delayed(const Duration(seconds: 8), () {
       if (!mounted || _mapReady) return;
       setState(() => _mapTimedOut = true);
@@ -176,7 +107,6 @@ class _GoogleMapViewState extends State<GoogleMapView>
     if (!mounted) return;
     setState(() {
       _captainIcon = icons[0];
-      _captainIconReady = true;
       _pickupIcon = icons[1];
       _dropIcon = icons[2];
     });
@@ -195,10 +125,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
 
     final Set<gmaps.Marker> markers = {};
 
-    final bool liveTracking = widget.smoothDriverMotion;
-    // Live tracking draws one vehicle. The pickup circle was a second icon
-    // sitting on the same route as the captain bike.
-    if (!liveTracking && widget.pickup != null) {
+    if (widget.pickup != null) {
       markers.add(
         gmaps.Marker(
           markerId: const gmaps.MarkerId('pickup'),
@@ -214,7 +141,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
       );
     }
 
-    if (!liveTracking) {
+    {
       for (var i = 0; i < widget.stops.length; i++) {
         final PlaceLocation stop = widget.stops[i];
         markers.add(
@@ -224,14 +151,16 @@ class _GoogleMapViewState extends State<GoogleMapView>
             icon: _pickupIcon,
             anchor: const Offset(0.5, 0.5),
             zIndexInt: 3,
-            infoWindow:
-                gmaps.InfoWindow(title: 'Stop ${i + 1}', snippet: stop.name),
+            infoWindow: gmaps.InfoWindow(
+              title: 'Stop ${i + 1}',
+              snippet: stop.name,
+            ),
           ),
         );
       }
     }
 
-    if ((!liveTracking || widget.rideStarted) && widget.destination != null) {
+    if (widget.destination != null) {
       markers.add(
         gmaps.Marker(
           markerId: const gmaps.MarkerId('destination'),
@@ -247,7 +176,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
       );
     }
 
-    if (!liveTracking && widget.pinPosition != null) {
+    if (widget.pinPosition != null) {
       markers.add(
         gmaps.Marker(
           markerId: const gmaps.MarkerId('pin'),
@@ -257,19 +186,13 @@ class _GoogleMapViewState extends State<GoogleMapView>
       );
     }
 
-    final LatLng? driver = widget.smoothDriverMotion
-        ? (_renderedDriver ?? widget.driverPosition)
-        : widget.driverPosition;
-    if (driver != null && (!liveTracking || _captainIconReady)) {
+    final LatLng? driver = widget.driverPosition;
+    if (driver != null) {
       markers.add(
         gmaps.Marker(
           markerId: const gmaps.MarkerId('captain_bike'),
           position: _toGoogle(driver),
-          // Geographic heading. The follow camera uses the same heading as
-          // its bearing, so the nose stays pointed up the road.
-          rotation: widget.smoothDriverMotion
-              ? _renderedHeading
-              : (widget.driverHeadingDegrees ?? 0),
+          rotation: widget.driverHeadingDegrees ?? 0,
           flat: true,
           anchor: const Offset(0.5, 0.5),
           icon: _captainIcon,
@@ -293,53 +216,20 @@ class _GoogleMapViewState extends State<GoogleMapView>
   }
 
   Set<gmaps.Polyline> get _polylines {
-    final List<LatLng> points = widget.smoothDriverMotion &&
-            widget.trimTraveledRoute &&
-            _renderedRoute != null
-        ? _renderedRoute!
-        : widget.route;
+    final List<LatLng> points = widget.route;
     if (points.length < 2) return {};
     final List<gmaps.LatLng> google = points.map(_toGoogle).toList();
-    final Color color = widget.routeColor ??
-        (widget.smoothDriverMotion
-            ? const Color(0xFF2563EB)
-            : AppColors.primary);
-    if (!widget.smoothDriverMotion) {
-      return {
-        gmaps.Polyline(
-          polylineId: const gmaps.PolylineId('route'),
-          points: google,
-          color: color,
-          width: 7,
-          geodesic: true,
-          startCap: gmaps.Cap.roundCap,
-          endCap: gmaps.Cap.roundCap,
-          jointType: gmaps.JointType.round,
-        ),
-      };
-    }
+    final Color color = widget.routeColor ?? AppColors.primary;
     return {
-      gmaps.Polyline(
-        polylineId: const gmaps.PolylineId('route_outline'),
-        points: google,
-        color: const Color(0x6616325A),
-        width: MapAnimationConfig.routeOutlineWidth,
-        geodesic: true,
-        startCap: gmaps.Cap.roundCap,
-        endCap: gmaps.Cap.roundCap,
-        jointType: gmaps.JointType.round,
-        zIndex: 1,
-      ),
       gmaps.Polyline(
         polylineId: const gmaps.PolylineId('route'),
         points: google,
         color: color,
-        width: MapAnimationConfig.routeWidth,
+        width: 7,
         geodesic: true,
         startCap: gmaps.Cap.roundCap,
         endCap: gmaps.Cap.roundCap,
         jointType: gmaps.JointType.round,
-        zIndex: 2,
       ),
     };
   }
@@ -350,49 +240,13 @@ class _GoogleMapViewState extends State<GoogleMapView>
     if (widget.vehicleKind != _loadedKind) {
       _loadMarkerIcons();
     }
-    if (widget.smoothDriverMotion) {
-      if (widget.followEpoch != oldWidget.followEpoch &&
-          widget.followEpoch > 0) {
-        _userExploring = false;
-        if (_follow.recenterResumesFollow()) {
-          _scheduleFollow(force: true);
-        } else {
-          _scheduleRouteFit('recenter', force: true);
-        }
-      }
-      if (widget.cameraStage != oldWidget.cameraStage &&
-          oldWidget.cameraStage != null) {
-        _scheduleRouteFit('stage');
-      }
-      final bool routeChanged = !_sameRoute(oldWidget.route, widget.route);
-      if (routeChanged && widget.route.length >= 2) {
-        _framedCaptain = false;
-        _scheduleRouteFit('route-ready');
-      }
-      if ((widget.visibleMapHeight - oldWidget.visibleMapHeight).abs() > 36 ||
-          widget.mapPadding != oldWidget.mapPadding &&
-              (widget.mapPadding.bottom - oldWidget.mapPadding.bottom).abs() >
-                  24) {
-        _sheetFitTimer?.cancel();
-        _sheetFitTimer = Timer(const Duration(milliseconds: 320), () {
-          if (!mounted) return;
-          _scheduleRouteFit('sheet-settled');
-        });
-      }
-      _onSmoothDriverUpdate(oldWidget);
-      return;
-    }
-    if (_motionTicker?.isActive ?? false) {
-      _motionTicker!.stop();
-      _motion.stop();
-    }
     if (widget.driverPosition != null &&
         widget.driverPosition != oldWidget.driverPosition) {
       AppLogger.i(
         'Maps',
         'BIKE MOVE → lat=${widget.driverPosition!.latitude} '
-        'lng=${widget.driverPosition!.longitude} '
-        'heading=${widget.driverHeadingDegrees ?? 0}',
+            'lng=${widget.driverPosition!.longitude} '
+            'heading=${widget.driverHeadingDegrees ?? 0}',
       );
     }
     if (widget.followDriver &&
@@ -407,7 +261,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
     final bool routeChanged = !_sameRoute(oldWidget.route, widget.route);
     final bool cameraChanged =
         oldWidget.camera.center != widget.camera.center ||
-            oldWidget.camera.zoom != widget.camera.zoom;
+        oldWidget.camera.zoom != widget.camera.zoom;
 
     if (widget.fitRoute &&
         !widget.followDriver &&
@@ -487,318 +341,6 @@ class _GoogleMapViewState extends State<GoogleMapView>
     );
   }
 
-  void _onSmoothDriverUpdate(GoogleMapView oldWidget) {
-    final bool routeChanged = !_sameRoute(oldWidget.route, widget.route);
-    if (routeChanged) _motion.setRoute(widget.route);
-    final bool driverChanged = widget.driverPosition != oldWidget.driverPosition ||
-        widget.driverHeadingDegrees != oldWidget.driverHeadingDegrees ||
-        widget.driverSpeedMps != oldWidget.driverSpeedMps;
-    final LatLng? next = widget.driverPosition;
-    if (next != null && (driverChanged || _renderedDriver == null)) {
-      final DateTime sampleAt = DateTime.now();
-      final int? gapMs = _lastGpsAt == null
-          ? null
-          : sampleAt.difference(_lastGpsAt!).inMilliseconds;
-      AppLogger.i(
-        'Camera',
-        'gps interval=${gapMs ?? -1}ms '
-        'prev=${_fmt(_motion.position)} '
-        'next=${next.latitude.toStringAsFixed(5)},${next.longitude.toStringAsFixed(5)} '
-        'heading=${widget.driverHeadingDegrees ?? 0}',
-      );
-      _lastGpsAt = sampleAt;
-      _motion.ingest(
-        next: next,
-        headingDegrees: widget.driverHeadingDegrees ?? 0,
-        speedMps: widget.driverSpeedMps,
-        accuracyMeters: widget.driverAccuracyMeters,
-        now: DateTime.now(),
-      );
-      _renderedDriver = _motion.position;
-      _renderedHeading = _motion.heading;
-      AppLogger.i(
-        'Camera',
-        'marker=${_fmt(_motion.position)} '
-        'durationMs=${_motion.animator.moveDurationMs} '
-        'heading=${_motion.heading.toStringAsFixed(1)}',
-      );
-      if (widget.trimTraveledRoute) _renderedRoute = _motion.remaining;
-      _motionTicker ??= createTicker(_onMotionTick);
-      if (_motion.animating && !_motionTicker!.isActive) {
-        _motionTicker!.start();
-      }
-      _follow.noteMovement(_motion.closeFollow);
-      final bool firstFix = _renderedDriver != null && !_focusedDriver;
-      if (firstFix && widget.followDriver && !_framedCaptain) {
-        _focusedDriver = true;
-        _scheduleRouteFit('initial-snapshot');
-      } else if (driverChanged) {
-        _focusedDriver = true;
-        AppLogger.i(
-          'Camera',
-          'skip source=gps reason='
-          '${_follow.mode == RideCameraMode.follow ? 'follow-zoom-held' : 'overview-held'} '
-          'marker=${_fmt(_motion.position)} '
-          'durationMs=${_motion.animator.moveDurationMs}',
-        );
-      }
-      _considerFollow();
-    } else if (routeChanged && widget.trimTraveledRoute) {
-      _renderedRoute = _motion.remaining;
-    }
-    if (_fitWhenReady != null && _controller != null) {
-      final String waiting = _fitWhenReady!;
-      _fitWhenReady = null;
-      _scheduleRouteFit(waiting);
-    }
-  }
-
-  void _onMotionTick(Duration elapsed) {
-    final bool changed = _motion.tick(DateTime.now());
-    if (!mounted) return;
-    if (changed) {
-      setState(() {
-        _renderedDriver = _motion.position;
-        _renderedHeading = _motion.heading;
-        if (widget.trimTraveledRoute) _renderedRoute = _motion.remaining;
-      });
-    }
-    _considerFollow();
-    final bool turning = _follow.needsFrame(
-      heading: _renderedHeading,
-      moving: _motion.animating ||
-          _motion.speedMps >= MapAnimationConfig.stationarySpeedMps,
-    );
-    if (!_motion.animating && !turning) _motionTicker?.stop();
-  }
-
-  List<LatLng> _remainingLine() {
-    if (_renderedRoute != null && _renderedRoute!.length >= 2) {
-      return _renderedRoute!;
-    }
-    if (_motion.remaining.length >= 2) return _motion.remaining;
-    return widget.trimTraveledRoute ? _motion.remaining : widget.route;
-  }
-
-  List<LatLng> _framePoints() {
-    return TrackingCamera.framePoints(
-      captain: _motion.position ?? widget.driverPosition,
-      remaining: _remainingLine(),
-      rideStarted: widget.rideStarted,
-      pickup: widget.pickup?.coordinates,
-      destination: widget.destination?.coordinates,
-    );
-  }
-
-  void _scheduleRouteFit(String source, {bool force = false}) {
-    if (!widget.smoothDriverMotion) return;
-    if (!_follow.acceptsBoundsFit()) {
-      AppLogger.i('Camera', 'skip source=$source reason=follow-zoom-held');
-      return;
-    }
-    final bool queued = _cameraSession.request(
-      source,
-      force: force,
-      userExploring: _userExploring,
-    );
-    if (!queued) {
-      AppLogger.i('Camera', 'skip source=$source reason=manual-gesture');
-      return;
-    }
-    AppLogger.i('Camera', 'queue source=$source force=$force');
-    unawaited(_pumpRouteFit());
-  }
-
-  Future<void> _pumpRouteFit() async {
-    final job = _cameraSession.take();
-    if (job == null) return;
-    try {
-      if (job.source == 'follow') {
-        await _applyFollow(force: job.force);
-      } else {
-        await _fitRemainingRoute(job.source);
-      }
-    } finally {
-      _cameraSession.finish();
-      if (_cameraSession.queuedSource != null && mounted) {
-        await _pumpRouteFit();
-      }
-    }
-  }
-
-  Future<void> _fitRemainingRoute(String source) async {
-    final gmaps.GoogleMapController? controller = _controller;
-    final List<LatLng> points = _framePoints();
-    final TrackingRouteBounds? bounds = TrackingCamera.boundsFor(points);
-    if (controller == null || bounds == null) {
-      _fitWhenReady = source;
-      AppLogger.i(
-        'Camera',
-        'defer source=$source controller=${controller != null} '
-        'points=${points.length}',
-      );
-      return;
-    }
-    final LatLng? captain = _motion.position ?? widget.driverPosition;
-    final LatLng? pickup = widget.pickup?.coordinates;
-    final Size view = context.size ?? Size.zero;
-    double? zoomBefore;
-    try {
-      zoomBefore = await controller.getZoomLevel();
-    } catch (_) {}
-    if (!mounted) return;
-    AppLogger.i(
-      'Camera',
-      'animateCamera source=$source type=newLatLngBounds '
-      'requestedZoom=bounds padding=${TrackingCamera.boundsPaddingPx} '
-      'zoomBefore=$zoomBefore bounds=$bounds '
-      'remainingPoints=${_remainingLine().length} framePoints=${points.length} '
-      'viewport=${view.width.toStringAsFixed(0)}x${view.height.toStringAsFixed(0)} '
-      'visibleHeight=${widget.visibleMapHeight.toStringAsFixed(0)} '
-      'sheetHeight=${widget.mapPadding.bottom.toStringAsFixed(0)} '
-      'mapPadding=${widget.mapPadding} overlayOnce=true '
-      'fitBox=${(view.width - widget.mapPadding.horizontal - TrackingCamera.boundsPaddingPx * 2).toStringAsFixed(0)}x'
-      '${(view.height - widget.mapPadding.vertical - TrackingCamera.boundsPaddingPx * 2).toStringAsFixed(0)} '
-      'tilt=0 bearing=0 '
-      'captain=${_fmt(captain)} pickup=${_fmt(pickup)} '
-      'captainInFrame=${captain != null} '
-      'pickupInFrame=${!widget.rideStarted && pickup != null} '
-      'destinationInFrame=${widget.rideStarted && widget.destination != null}',
-    );
-    _cameraSession.lastFit = DateTime.now();
-    if (captain != null && _remainingLine().length >= 2) {
-      _framedCaptain = true;
-    }
-    _fitWhenReady = null;
-    try {
-      await _animateCamera(
-        source,
-        gmaps.CameraUpdate.newLatLngBounds(
-          gmaps.LatLngBounds(
-            southwest: gmaps.LatLng(bounds.south, bounds.west),
-            northeast: gmaps.LatLng(bounds.north, bounds.east),
-          ),
-          TrackingCamera.boundsPaddingPx,
-        ),
-      );
-    } catch (error) {
-      AppLogger.i('Camera', 'bounds fit failed source=$source error=$error');
-      return;
-    }
-    double? zoomAfter;
-    try {
-      zoomAfter = await controller.getZoomLevel();
-    } catch (_) {}
-    AppLogger.i(
-      'Camera',
-      'applied source=$source zoomBefore=$zoomBefore zoomAfter=$zoomAfter '
-      'requestedZoom=bounds',
-    );
-    if (zoomAfter != null) _follow.lockZoom(zoomAfter);
-    await _logScreenPoint('captain', captain);
-    await _logScreenPoint('pickup', pickup);
-    _considerFollow();
-  }
-
-  void _considerFollow() {
-    if (!mounted || !widget.smoothDriverMotion || _userExploring) return;
-    final LatLng? bike = _renderedDriver ?? widget.driverPosition;
-    if (bike == null) return;
-    _follow.noteMovement(_motion.closeFollow);
-    if (_follow.mode == RideCameraMode.overview) {
-      if (!_follow.canBegin(overviewFramed: _framedCaptain)) return;
-      if (!_canQueueFollow()) return;
-      _follow.begin();
-      AppLogger.i(
-        'Camera',
-        'mode=follow zoom=${_follow.lockedZoom} '
-        'heading=${_renderedHeading.toStringAsFixed(1)}',
-      );
-      _scheduleFollow(force: true);
-      return;
-    }
-    if (!_follow.due(DateTime.now())) return;
-    _scheduleFollow(force: false);
-  }
-
-  bool _canQueueFollow() {
-    final String? queued = _cameraSession.queuedSource;
-    return queued == null || queued == 'follow';
-  }
-
-  void _scheduleFollow({required bool force}) {
-    if (_userExploring && !force) return;
-    if (!_canQueueFollow() && _cameraSession.queuedSource != 'follow') return;
-    final bool queued = _cameraSession.request(
-      'follow',
-      force: force,
-      userExploring: false,
-    );
-    if (!queued || _cameraSession.busy) return;
-    unawaited(_pumpRouteFit());
-  }
-
-  Future<void> _applyFollow({required bool force}) async {
-    final gmaps.GoogleMapController? controller = _controller;
-    final LatLng? bike = _renderedDriver ?? widget.driverPosition;
-    if (controller == null || bike == null) return;
-    final double visible = widget.visibleMapHeight > 80
-        ? widget.visibleMapHeight
-        : (context.size?.height ?? 480) - widget.mapPadding.vertical;
-    final FollowCameraFrame? frame = _follow.frame(
-      bike: bike,
-      heading: _renderedHeading,
-      moving: _motion.animating ||
-          _motion.speedMps >= MapAnimationConfig.stationarySpeedMps,
-      now: DateTime.now(),
-      visibleHeightPx: visible,
-      force: force,
-    );
-    if (frame == null) return;
-    AppLogger.i(
-      'Camera',
-      'animateCamera source=follow type=newCameraPosition '
-      'zoom=${frame.zoom.toStringAsFixed(2)} '
-      'bearing=${frame.bearing.toStringAsFixed(1)} '
-      'target=${_fmt(frame.target)} bike=${_fmt(bike)} '
-      'tilt=0 durationMs=${_motion.animator.moveDurationMs}',
-    );
-    await _animateCamera(
-      'follow',
-      gmaps.CameraUpdate.newCameraPosition(
-        gmaps.CameraPosition(
-          target: _toGoogle(frame.target),
-          zoom: frame.zoom,
-          tilt: MapAnimationConfig.cameraTilt,
-          bearing: frame.bearing,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _logScreenPoint(String label, LatLng? point) async {
-    final gmaps.GoogleMapController? controller = _controller;
-    if (controller == null || point == null || !mounted) return;
-    final Size view = context.size ?? Size.zero;
-    try {
-      final gmaps.ScreenCoordinate screen =
-          await controller.getScreenCoordinate(_toGoogle(point));
-      AppLogger.i(
-        'Camera',
-        '$label screenX=${screen.x} screenY=${screen.y} '
-        'view=${view.width.toStringAsFixed(0)}x${view.height.toStringAsFixed(0)} '
-        'padding=${widget.mapPadding}',
-      );
-    } catch (error) {
-      AppLogger.i('Camera', '$label screen lookup failed $error');
-    }
-  }
-
-  String _fmt(LatLng? point) {
-    if (point == null) return 'none';
-    return '${point.latitude.toStringAsFixed(5)},${point.longitude.toStringAsFixed(5)}';
-  }
-
   Future<void> _animateCamera(String source, gmaps.CameraUpdate update) async {
     final gmaps.GoogleMapController? controller = _controller;
     if (controller == null) return;
@@ -819,7 +361,6 @@ class _GoogleMapViewState extends State<GoogleMapView>
             tilt: 0,
             bearing: 0,
           ),
-          padding: widget.mapPadding,
           mapType: gmaps.MapType.normal,
           markers: _markers,
           polylines: _polylines,
@@ -844,7 +385,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
             AppLogger.i(
               'Maps',
               'onMapCreated routePoints=${widget.route.length} '
-              'camera=${widget.camera.center.latitude},${widget.camera.center.longitude}',
+                  'camera=${widget.camera.center.latitude},${widget.camera.center.longitude}',
             );
             if (mounted) {
               setState(() {
@@ -855,11 +396,12 @@ class _GoogleMapViewState extends State<GoogleMapView>
             // Let the platform view attach before fitting bounds (Vivo/OEM fix).
             await Future<void>.delayed(const Duration(milliseconds: 350));
             if (!mounted) return;
-            if (widget.smoothDriverMotion) {
-              _scheduleRouteFit('map-open', force: true);
-            } else if (widget.fitRoute && widget.route.length >= 2) {
+            if (widget.fitRoute && widget.route.length >= 2) {
               await _fitRoute(widget.route);
-              AppLogger.i('Maps', 'fitRoute applied points=${widget.route.length}');
+              AppLogger.i(
+                'Maps',
+                'fitRoute applied points=${widget.route.length}',
+              );
             } else {
               await _animateTo(widget.camera);
             }
@@ -872,7 +414,6 @@ class _GoogleMapViewState extends State<GoogleMapView>
           onCameraMoveStarted: () {
             if (_cameraProgrammatic || _updatingFromParent) return;
             _gestureActive = true;
-            if (widget.smoothDriverMotion) _userExploring = true;
           },
           onCameraMove: (gmaps.CameraPosition position) {
             if (_cameraProgrammatic || _updatingFromParent) return;
@@ -927,10 +468,7 @@ class _GoogleMapViewState extends State<GoogleMapView>
               shape: const CircleBorder(),
               child: InkWell(
                 customBorder: const CircleBorder(),
-                onTap: () {
-                  if (widget.smoothDriverMotion) return;
-                  widget.onRecenter?.call();
-                },
+                onTap: () => widget.onRecenter?.call(),
                 child: Container(
                   width: 48,
                   height: 48,
@@ -953,9 +491,6 @@ class _GoogleMapViewState extends State<GoogleMapView>
 
   @override
   void dispose() {
-    _sheetFitTimer?.cancel();
-    _motionTicker?.dispose();
-    _motion.stop();
     _controller = null;
     super.dispose();
   }

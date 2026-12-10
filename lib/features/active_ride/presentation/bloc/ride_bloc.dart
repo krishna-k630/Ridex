@@ -12,7 +12,9 @@ import '../../../../services/realtime/mock_realtime_service.dart';
 import '../../../../services/realtime/realtime_events.dart';
 import '../../../../services/realtime/realtime_service.dart';
 import '../../../../shared/map_motion/map_animation_config.dart';
-import '../../../../shared/map_motion/route_progress_tracker.dart';
+import '../../../../shared/map_motion/location_sample.dart';
+import '../../../../shared/map_motion/location_stream_manager.dart';
+import '../../../../shared/map_motion/route_progress_controller.dart';
 import '../../../../shared/models/lat_lng.dart';
 import '../../../../shared/models/map_camera.dart';
 import '../../../../shared/models/place_location.dart';
@@ -37,15 +39,14 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     required DemoTrackingSimulator simulator,
     required GenerateRouteService generateRouteService,
     bool? preferBackendRoute,
-  })  : _repo = activeRideRepository,
-        _actions = rideActions,
-        _realtime = realtime,
-        _mockRealtime = mockRealtime,
-        _simulator = simulator,
-        _generateRoute = generateRouteService,
-        _preferBackendRoute =
-            preferBackendRoute ?? EnvConfig.hasLiveBackend,
-        super(const RideState()) {
+  }) : _repo = activeRideRepository,
+       _actions = rideActions,
+       _realtime = realtime,
+       _mockRealtime = mockRealtime,
+       _simulator = simulator,
+       _generateRoute = generateRouteService,
+       _preferBackendRoute = preferBackendRoute ?? EnvConfig.hasLiveBackend,
+       super(const RideState()) {
     on<RideSessionStarted>(_onStarted);
     on<RideRestoreRequested>(_onRestore);
     on<RideLocationTick>(_onLocationTick);
@@ -58,6 +59,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     on<RideRecenterRequested>(_onRecenter);
     on<RideLocatePartnerRequested>(_onLocatePartner);
     on<RideClearSession>(_onClear);
+    on<RideRerouteRequested>(_onReroute);
   }
 
   final ActiveRideRepository _repo;
@@ -72,10 +74,12 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   StreamSubscription<RideRealtimeEvent>? _eventSub;
   StreamSubscription<RealtimeConnectionStatus>? _statusSub;
   final Set<String> _seenEventIds = {};
-  int _lastSequence = -1;
+  final LocationStreamManager _gate = LocationStreamManager();
+  DateTime? _lastPersistAt;
+  DateTime? _lastRerouteAt;
   DateTime? _rideStartedAt;
   bool _usingLiveSocket = false;
-  final RouteProgressTracker _routeProgress = RouteProgressTracker();
+  final RouteProgressController _routeProgress = RouteProgressController();
   List<LatLng>? _progressPath;
   bool _receivedLiveGps = false;
   String? _activeOrderId;
@@ -89,7 +93,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   ) async {
     await _detachStreams();
     _seenEventIds.clear();
-    _lastSequence = -1;
+    _gate.reset();
+    _progressPath = null;
+    _lastPersistAt = null;
     _rideStartedAt = null;
     _usingLiveSocket = false;
     _receivedLiveGps = false;
@@ -114,8 +120,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     String? routeError;
     if (_preferBackendRoute) {
       try {
-        final RouteInfo backendRoute =
-            await _generateRoute.fetchRouteOnce(orderId: orderId);
+        final RouteInfo backendRoute = await _generateRoute.fetchRouteOnce(
+          orderId: orderId,
+        );
         tripPoints = backendRoute.polylinePoints;
         usesBackendRoute = true;
         routeDistanceMeters = backendRoute.distanceMeters;
@@ -144,8 +151,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
           );
 
     String? socketError;
-    final bool liveRequired = EnvConfig.hasLiveSocket &&
-        !identical(_realtime, _mockRealtime);
+    final bool liveRequired =
+        EnvConfig.hasLiveSocket && !identical(_realtime, _mockRealtime);
     _usingLiveSocket = liveRequired;
     if (liveRequired) {
       _simulator.stop();
@@ -153,7 +160,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
         await _realtime.connect(authToken: EnvConfig.backendCustomerId);
         await _realtime.joinRideRoom(orderId);
       } catch (error, stack) {
-        socketError = 'Live socket unavailable. Partner GPS will appear when it reconnects.';
+        socketError =
+            'Live socket unavailable. Partner GPS will appear when it reconnects.';
         developer.log(
           'socket connect failed',
           name: 'RideBloc',
@@ -203,8 +211,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
         routeDurationSeconds: routeDurationSeconds,
         connectionStatus: liveRequired
             ? (_realtime.isConnected
-                ? RealtimeConnectionStatus.connected
-                : RealtimeConnectionStatus.connecting)
+                  ? RealtimeConnectionStatus.connected
+                  : RealtimeConnectionStatus.connecting)
             : RealtimeConnectionStatus.demoMode,
         message: startupMessage,
         rideMissing: false,
@@ -261,25 +269,23 @@ class RideBloc extends Bloc<RideEvent, RideState> {
   }
 
   void _onGpsUpdate(DriverLocationUpdate update) {
-    AppLogger.i(
-      'Ride',
-      'GPS stream tick rideId=${update.rideId} '
-      'lat=${update.coordinates.latitude} lng=${update.coordinates.longitude} '
-      'seq=${update.sequence} lastSeq=$_lastSequence',
-    );
-    // Backend often repeats sequence=0; only drop when seq is positive and stale.
-    if (update.sequence > 0 && update.sequence <= _lastSequence) {
-      AppLogger.i('Ride', 'GPS dropped — stale sequence ${update.sequence}');
+    // Validation happens here, in arrival order, before the event queue:
+    // wrong ride, duplicates, late/out-of-order fixes, inaccurate fixes and
+    // impossible jumps never reach the map.
+    if (!_matchesRide(update.rideId)) {
+      AppLogger.i(
+        'Ride',
+        'GPS ignored: rideId mismatch remote=${update.rideId}',
+      );
       return;
     }
-    if (update.sequence > 0) {
-      _lastSequence = update.sequence;
-    }
+    final LocationSample sample = update.toSample();
+    if (_gate.offer(sample) != null) return;
     if (_usingLiveSocket) {
       _receivedLiveGps = true;
       _simulator.stop();
     }
-    add(RideLocationTick(update));
+    add(RideLocationTick(update, sample));
   }
 
   void _attachStreams() {
@@ -290,7 +296,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     AppLogger.i(
       'Ride',
       'attachStreams bus=${bus.runtimeType} live=$_usingLiveSocket '
-      'orderId=$_activeOrderId',
+          'orderId=$_activeOrderId',
     );
     _locationSub = bus.driverLocations.listen(_onGpsUpdate);
     _eventSub = bus.rideEvents.listen((event) {
@@ -354,14 +360,6 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     Emitter<RideState> emit,
   ) async {
     final DriverLocationUpdate update = event.update;
-    if (!_matchesRide(update.rideId)) {
-      AppLogger.i(
-        'Ride',
-        'GPS IGNORED — rideId mismatch remote=${update.rideId} '
-        'local=${state.ride?.id} order=$_activeOrderId backend=${state.backendOrderId}',
-      );
-      return;
-    }
     if (state.status.isTerminal ||
         state.status == RideLifecycleStatus.idle ||
         state.status == RideLifecycleStatus.rideCancelled) {
@@ -369,15 +367,29 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       return;
     }
 
-    // Captain marker only — never refresh / replace backend polyline on GPS ticks.
+    // Captain marker only. The route is never refetched per GPS fix.
     final List<LatLng> path = state.activePolyline;
     if (!identical(path, _progressPath)) {
       _progressPath = path;
-      _routeProgress.reset();
+      _routeProgress.replace(path, vehicle: update.coordinates);
     }
-    final int? remaining = path.length < 2
-        ? null
-        : _routeProgress.project(update.coordinates, path).remainingMeters.round();
+    int? remaining;
+    int? eta = state.routeDurationSeconds;
+    if (_routeProgress.hasRoute) {
+      final RouteMatch match = _routeProgress.match(
+        update.coordinates,
+        accuracyMeters: update.accuracyMeters,
+        speedMps: update.speedMps,
+      );
+      if (match.onRoute) _routeProgress.commit(match.alongMeters);
+      remaining = _routeProgress.remainingMeters.round();
+      final double total = _routeProgress.totalMeters;
+      if (eta != null && total > 0) {
+        // Backend route duration scaled by the share of route left. No
+        // traffic ETA is invented from local speed.
+        eta = (eta * _routeProgress.remainingMeters / total).round();
+      }
+    }
 
     final DriverPose pose = DriverPose(
       coordinates: update.coordinates,
@@ -387,32 +399,28 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       speedMps: update.speedMps,
       accuracyMeters: update.accuracyMeters,
       remainingMeters: remaining,
-      // Backend duration only. Do not invent a traffic ETA from local speed.
-      etaSeconds: state.routeDurationSeconds,
-    );
-
-    AppLogger.i(
-      'Ride',
-      'BIKE MOVE lat=${pose.coordinates.latitude} '
-      'lng=${pose.coordinates.longitude} heading=${pose.headingDegrees} '
-      'speed=${pose.speedMps} remaining=${remaining}m',
+      etaSeconds: eta,
+      sample: event.sample,
     );
 
     emit(
       state.copyWith(
         driverPose: pose,
-        followCaptain: state.driverPose == null || state.followCaptain,
         isDemoTracking: !_usingLiveSocket,
-        camera: MapCamera(
-          center: pose.coordinates,
-          zoom: state.camera.zoom,
-        ),
-        lastUpdateAt: update.timestamp,
-        message: _receivedLiveGps
-            ? 'Live partner GPS'
-            : state.message,
+        lastUpdateAt: event.sample.receivedAt,
+        message: _receivedLiveGps ? 'Live partner GPS' : state.message,
       ),
     );
+
+    // Persisting every fix wrote storage once a second. Every 10 s is enough
+    // to restore the ride after a restart.
+    final DateTime now = DateTime.now();
+    final DateTime? lastPersist = _lastPersistAt;
+    if (lastPersist != null &&
+        now.difference(lastPersist) < const Duration(seconds: 10)) {
+      return;
+    }
+    _lastPersistAt = now;
 
     final ActiveRide? ride = state.ride;
     final AssignedDriver? driver = ride?.driver;
@@ -624,8 +632,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
     int? routeDurationSeconds = state.routeDurationSeconds;
     try {
       _generateRoute.clearCache(orderId);
-      final RouteInfo backendRoute =
-          await _generateRoute.fetchRouteOnce(orderId: orderId);
+      final RouteInfo backendRoute = await _generateRoute.fetchRouteOnce(
+        orderId: orderId,
+      );
       tripPoints = backendRoute.polylinePoints;
       usesBackendRoute = true;
       routeDistanceMeters = backendRoute.distanceMeters;
@@ -633,8 +642,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       AppLogger.i(
         'Ride',
         'LocatePartner route ready points=${tripPoints.length} '
-        'center=${tripPoints[tripPoints.length ~/ 2].latitude},'
-        '${tripPoints[tripPoints.length ~/ 2].longitude}',
+            'center=${tripPoints[tripPoints.length ~/ 2].latitude},'
+            '${tripPoints[tripPoints.length ~/ 2].longitude}',
       );
     } catch (error) {
       AppLogger.e('Ride', 'LocatePartner generate-route failed', error);
@@ -651,7 +660,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       emit(
         state.copyWith(
           ride: ride.copyWith(routePoints: tripPoints),
-          approachRoute: tripPoints.length >= 2 ? tripPoints : state.approachRoute,
+          approachRoute: tripPoints.length >= 2
+              ? tripPoints
+              : state.approachRoute,
           tripRoute: tripPoints,
           usesBackendRoute: usesBackendRoute,
           routeDistanceMeters: routeDistanceMeters,
@@ -682,7 +693,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       _statusSub = null;
       _usingLiveSocket = true;
       _receivedLiveGps = false;
-      _lastSequence = -1;
+      _gate.reset();
       _attachStreams();
       AppLogger.i('Ride', 'LocatePartner streams re-attached for live GPS');
 
@@ -707,9 +718,8 @@ class RideBloc extends Bloc<RideEvent, RideState> {
             )
           : ride.destination;
 
-      final AssignedDriver seededDriver = ride.driver?.copyWith(
-            coordinates: seed,
-          ) ??
+      final AssignedDriver seededDriver =
+          ride.driver?.copyWith(coordinates: seed) ??
           AssignedDriver(
             id: 'partner_live',
             name: 'Live Partner',
@@ -743,7 +753,9 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       emit(
         state.copyWith(
           ride: updatedRide,
-          approachRoute: tripPoints.length >= 2 ? tripPoints : state.approachRoute,
+          approachRoute: tripPoints.length >= 2
+              ? tripPoints
+              : state.approachRoute,
           tripRoute: tripPoints,
           usesBackendRoute: usesBackendRoute,
           routeDistanceMeters: routeDistanceMeters,
@@ -761,7 +773,7 @@ class RideBloc extends Bloc<RideEvent, RideState> {
       AppLogger.i(
         'Ride',
         'LocatePartner done — listening for location:update on orderId=$orderId '
-        'points=${tripPoints.length} camera=${center.latitude},${center.longitude}',
+            'points=${tripPoints.length} camera=${center.latitude},${center.longitude}',
       );
     } catch (error, stack) {
       AppLogger.e('Ride', 'LocatePartner socket failed', error);
@@ -776,6 +788,40 @@ class RideBloc extends Bloc<RideEvent, RideState> {
           message: 'Could not join partner room. Check socket connection.',
         ),
       );
+    }
+  }
+
+  Future<void> _onReroute(
+    RideRerouteRequested event,
+    Emitter<RideState> emit,
+  ) async {
+    final String? orderId = state.backendOrderId;
+    if (!state.usesBackendRoute || orderId == null || state.status.isTerminal) {
+      return;
+    }
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastRerouteAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 20)) {
+      return;
+    }
+    _lastRerouteAt = now;
+    try {
+      final RouteInfo route = await _generateRoute.fetchRouteFrom(
+        orderId: orderId,
+        origin: event.from,
+      );
+      if (state.status.isTerminal) return;
+      // The old route stays on screen until this replacement arrives.
+      emit(
+        state.copyWith(
+          tripRoute: route.polylinePoints,
+          approachRoute: route.polylinePoints,
+          routeDistanceMeters: route.distanceMeters,
+          routeDurationSeconds: route.durationSeconds,
+        ),
+      );
+    } catch (error) {
+      AppLogger.e('Ride', 'reroute failed', error);
     }
   }
 

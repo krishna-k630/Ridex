@@ -23,6 +23,10 @@ class ParsedPartnerLocation {
     required this.accuracyMeters,
     required this.timestamp,
     this.orderId,
+    this.captainId,
+    this.sequence,
+    this.hasHeading = true,
+    this.hasSpeed = true,
   });
 
   final LatLng coordinates;
@@ -31,19 +35,24 @@ class ParsedPartnerLocation {
   final double accuracyMeters;
   final DateTime timestamp;
   final String? orderId;
+
+  /// `deliveryPartnerId` / `captainId` when the publisher sends it.
+  final String? captainId;
+
+  /// Publisher sequence (`sequence` / `seq`), when sent.
+  final int? sequence;
+  final bool hasHeading;
+  final bool hasSpeed;
 }
 
 ParsedPartnerLocation? parsePartnerLocation(dynamic data) {
-  final dynamic unwrapped =
-      data is List && data.isNotEmpty ? data.first : data;
+  final dynamic unwrapped = data is List && data.isNotEmpty ? data.first : data;
   final Map<String, dynamic>? map = _asMap(unwrapped);
   if (map == null) return null;
   final Map<String, dynamic> gps = _asMap(map['latestLocation']) ?? map;
 
   final double? lat = _toDouble(gps['latitude'] ?? gps['lat']);
-  final double? lng = _toDouble(
-    gps['longitude'] ?? gps['lng'] ?? gps['lon'],
-  );
+  final double? lng = _toDouble(gps['longitude'] ?? gps['lng'] ?? gps['lon']);
   if (lat == null || lng == null) return null;
   if (lat.abs() > 90 || lng.abs() > 180) return null;
 
@@ -51,12 +60,35 @@ ParsedPartnerLocation? parsePartnerLocation(dynamic data) {
       (map['orderId'] ?? map['rideId'] ?? map['deliveryId'] ?? gps['orderId'])
           ?.toString();
 
+  final String? captainId =
+      (map['deliveryPartnerId'] ??
+              map['captainId'] ??
+              map['partnerId'] ??
+              map['driverId'] ??
+              gps['deliveryPartnerId'] ??
+              gps['captainId'])
+          ?.toString();
+  final double? heading = _toDouble(gps['heading'] ?? gps['headingDegrees']);
+  final double? speed = _toDouble(gps['speed'] ?? gps['speedMps']);
+  final dynamic rawSeq =
+      gps['sequence'] ?? gps['seq'] ?? map['sequence'] ?? map['seq'];
+  final int? sequence = rawSeq is num
+      ? rawSeq.toInt()
+      : (rawSeq is String ? int.tryParse(rawSeq) : null);
+
   return ParsedPartnerLocation(
     coordinates: LatLng(lat, lng),
-    headingDegrees: _toDouble(gps['heading'] ?? gps['headingDegrees']) ?? 0,
-    speedMps: _toDouble(gps['speed'] ?? gps['speedMps']) ?? 0,
+    headingDegrees: heading ?? 0,
+    speedMps: speed ?? 0,
+    hasHeading: heading != null && heading >= 0 && heading <= 360,
+    hasSpeed: speed != null && speed >= 0,
+    sequence: sequence,
+    captainId: (captainId == null || captainId.trim().isEmpty)
+        ? null
+        : captainId,
     accuracyMeters: _toDouble(gps['accuracy'] ?? gps['accuracyMeters']) ?? 0,
-    timestamp: parseRealtimeTimestamp(gps['timestamp']) ??
+    timestamp:
+        parseRealtimeTimestamp(gps['timestamp']) ??
         parseRealtimeTimestamp(gps['receivedAt']) ??
         DateTime.now(),
     orderId: (orderId == null || orderId.trim().isEmpty) ? null : orderId,

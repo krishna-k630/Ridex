@@ -19,17 +19,8 @@ class RidexMapView extends StatelessWidget {
     this.pinPosition,
     this.driverPosition,
     this.driverHeadingDegrees,
-    this.driverSpeedMps = 0,
-    this.driverAccuracyMeters = 12,
     this.vehicleKind = MapVehicleKind.bike,
-    this.smoothDriverMotion = false,
-    this.trimTraveledRoute = false,
     this.fitPadding = 72,
-    this.followEpoch = 0,
-    this.mapPadding = EdgeInsets.zero,
-    this.visibleMapHeight = 520,
-    this.rideStarted = false,
-    this.cameraStage,
     this.onMapTap,
     this.onRecenter,
     this.onCameraIdle,
@@ -51,17 +42,8 @@ class RidexMapView extends StatelessWidget {
   final LatLng? pinPosition;
   final LatLng? driverPosition;
   final double? driverHeadingDegrees;
-  final double driverSpeedMps;
-  final double driverAccuracyMeters;
   final MapVehicleKind vehicleKind;
-  final bool smoothDriverMotion;
-  final bool trimTraveledRoute;
   final double fitPadding;
-  final int followEpoch;
-  final EdgeInsets mapPadding;
-  final double visibleMapHeight;
-  final bool rideStarted;
-  final Object? cameraStage;
   final ValueChanged<LatLng>? onMapTap;
   final VoidCallback? onRecenter;
   final VoidCallback? onCameraIdle;
@@ -85,17 +67,8 @@ class RidexMapView extends StatelessWidget {
       pinPosition: pinPosition,
       driverPosition: driverPosition,
       driverHeadingDegrees: driverHeadingDegrees,
-      driverSpeedMps: driverSpeedMps,
-      driverAccuracyMeters: driverAccuracyMeters,
       vehicleKind: vehicleKind,
-      smoothDriverMotion: smoothDriverMotion,
-      trimTraveledRoute: trimTraveledRoute,
       fitPadding: fitPadding,
-      followEpoch: followEpoch,
-      mapPadding: mapPadding,
-      visibleMapHeight: visibleMapHeight,
-      rideStarted: rideStarted,
-      cameraStage: cameraStage,
       onMapTap: onMapTap,
       onRecenter: onRecenter,
       onCameraIdle: onCameraIdle,
