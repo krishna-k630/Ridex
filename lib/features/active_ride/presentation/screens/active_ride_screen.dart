@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -245,44 +246,56 @@ class _ActiveRideViewState extends State<_ActiveRideView>
                                             RealtimeConnectionStatus.demoMode ||
                                         conn ==
                                             RealtimeConnectionStatus.connected;
-                                    return Material(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.surface,
-                                      borderRadius: BorderRadius.circular(20),
-                                      elevation: 2,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              Icons.circle,
-                                              size: 8,
-                                              color: live
-                                                  ? AppColors.success
-                                                  : AppColors.error,
+                                    // Debug builds: long-press starts a replay along the
+                                    // route to check bike motion without moving the phone.
+                                    return GestureDetector(
+                                      onLongPress: kReleaseMode
+                                          ? null
+                                          : () => context.read<RideBloc>().add(
+                                              const RideDebugReplayToggled(),
                                             ),
-                                            const SizedBox(width: 6),
-                                            Text(
-                                              conn ==
-                                                      RealtimeConnectionStatus
-                                                          .demoMode
-                                                  ? 'Demo'
-                                                  : live
-                                                  ? 'Live'
-                                                  : 'Offline',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .labelSmall
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                          ],
+                                      child: Material(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.surface,
+                                        borderRadius: BorderRadius.circular(20),
+                                        elevation: 2,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.circle,
+                                                size: 8,
+                                                color: live
+                                                    ? AppColors.success
+                                                    : AppColors.error,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                state.debugReplay
+                                                    ? 'Replay'
+                                                    : conn ==
+                                                          RealtimeConnectionStatus
+                                                              .demoMode
+                                                    ? 'Demo'
+                                                    : live
+                                                    ? 'Live'
+                                                    : 'Offline',
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .labelSmall
+                                                    ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     );

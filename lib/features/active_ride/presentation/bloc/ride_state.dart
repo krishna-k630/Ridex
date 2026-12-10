@@ -19,6 +19,7 @@ class RideState extends Equatable {
     this.rideStartedAt,
     this.message,
     this.rideMissing = false,
+    this.debugReplay = false,
   });
 
   final ActiveRide? ride;
@@ -44,6 +45,9 @@ class RideState extends Equatable {
 
   /// Restore finished and there is no ride to show.
   final bool rideMissing;
+
+  /// Debug builds only: the bike is driven by a replay along the route.
+  final bool debugReplay;
 
   List<LatLng> get activePolyline {
     // Trip leg: pickup → destination. Approach leg: captain → pickup.
@@ -114,6 +118,7 @@ class RideState extends Equatable {
     DateTime? rideStartedAt,
     String? message,
     bool? rideMissing,
+    bool? debugReplay,
     bool clearRide = false,
     bool clearPose = false,
     bool clearMessage = false,
@@ -144,6 +149,7 @@ class RideState extends Equatable {
       rideStartedAt: rideStartedAt ?? this.rideStartedAt,
       message: clearMessage ? null : (message ?? this.message),
       rideMissing: rideMissing ?? this.rideMissing,
+      debugReplay: debugReplay ?? this.debugReplay,
     );
   }
 
@@ -166,5 +172,6 @@ class RideState extends Equatable {
         rideStartedAt,
         message,
         rideMissing,
+        debugReplay,
       ];
 }

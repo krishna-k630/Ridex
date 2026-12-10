@@ -351,4 +351,29 @@ void main() {
     );
     expect(bloc.state.tripRoute, routeBefore);
   });
+
+  test('debug replay drives the bike along the route through the gate',
+      () async {
+    bloc.add(RideSessionStarted(_sampleRide()));
+    await _waitFor(
+      bloc,
+      (s) => s.status == RideLifecycleStatus.captainApproaching,
+    );
+    simulator.stop();
+    bloc.add(const RideDebugReplayToggled());
+    await _waitFor(bloc, (s) => s.debugReplay);
+    await _waitFor(
+      bloc,
+      (s) => s.driverPose?.speedMps == 7,
+      timeout: const Duration(seconds: 5),
+    );
+    final LatLng first = bloc.state.driverPose!.coordinates;
+    await _waitFor(
+      bloc,
+      (s) => s.driverPose != null && s.driverPose!.coordinates != first,
+      timeout: const Duration(seconds: 5),
+    );
+    bloc.add(const RideDebugReplayToggled());
+    await _waitFor(bloc, (s) => !s.debugReplay);
+  });
 }
