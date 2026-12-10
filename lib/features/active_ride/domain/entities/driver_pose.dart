@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 
+import '../../../../shared/map_motion/location_sample.dart';
 import '../../../../shared/models/lat_lng.dart';
 
 class DriverPose extends Equatable {
@@ -12,6 +13,7 @@ class DriverPose extends Equatable {
     this.accuracyMeters = 12,
     this.remainingMeters,
     this.etaSeconds,
+    this.sample,
   });
 
   final LatLng coordinates;
@@ -22,6 +24,9 @@ class DriverPose extends Equatable {
   final double accuracyMeters;
   final int? remainingMeters;
   final int? etaSeconds;
+
+  /// The accepted fix behind this pose, for the live map.
+  final LocationSample? sample;
 
   String? get remainingLabel {
     final int? meters = remainingMeters;
@@ -39,13 +44,14 @@ class DriverPose extends Equatable {
 
   @override
   List<Object?> get props => [
-        coordinates,
-        headingDegrees,
-        updatedAt,
-        sequence,
-        speedMps,
-        accuracyMeters,
-        remainingMeters,
-        etaSeconds,
-      ];
+    coordinates,
+    headingDegrees,
+    updatedAt,
+    sequence,
+    speedMps,
+    accuracyMeters,
+    remainingMeters,
+    etaSeconds,
+    sample,
+  ];
 }

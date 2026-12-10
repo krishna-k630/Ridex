@@ -21,9 +21,12 @@ class RideRestoreRequested extends RideEvent {
 }
 
 class RideLocationTick extends RideEvent {
-  const RideLocationTick(this.update);
+  const RideLocationTick(this.update, this.sample);
 
   final DriverLocationUpdate update;
+
+  /// The accepted sample (already through [LocationStreamManager]).
+  final LocationSample sample;
 
   @override
   List<Object?> get props => [update.eventId, update.sequence];
@@ -89,4 +92,14 @@ class RideLocatePartnerRequested extends RideEvent {
 
 class RideClearSession extends RideEvent {
   const RideClearSession();
+}
+
+/// The live map detected a real route deviation at [from].
+class RideRerouteRequested extends RideEvent {
+  const RideRerouteRequested(this.from);
+
+  final LatLng from;
+
+  @override
+  List<Object?> get props => [from];
 }

@@ -18,6 +18,7 @@ class OrderTrackingSocket {
     required void Function(LocationUpdateEnvelope update) onLocation,
     required void Function(TrackingPlace destination) onDestination,
     required void Function(String message) onError,
+    void Function()? onReconnecting,
   }) {
     disconnect();
     final String url = baseUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -49,9 +50,16 @@ class OrderTrackingSocket {
       join();
       onConnected();
     });
-    socket.onReconnect((_) {
-      AppLogger.i('Track', 'reconnected — rejoining order');
-      join();
+    // socket.io fires `connect` again after a reconnect, so the join above
+    // also rejoins the room; joining here as well would duplicate it.
+    socket.onReconnectAttempt((_) {
+      AppLogger.i('Track', 'reconnecting');
+      onReconnecting?.call();
+    });
+    socket.onDisconnect((reason) {
+      AppLogger.i('Track', 'disconnected reason=$reason');
+      if (reason != 'io client disconnect') onReconnecting?.call();
+      if (reason == 'io server disconnect') socket.connect();
     });
     socket.onConnectError((error) {
       AppLogger.e('Track', 'connect_error', error);
@@ -104,14 +112,14 @@ class OrderTrackingSocket {
     AppLogger.i(
       'Track',
       'location:update {\n'
-      '  latitude: ${latest?['latitude']},\n'
-      '  longitude: ${latest?['longitude']},\n'
-      '  accuracy: ${latest?['accuracy']},\n'
-      '  heading: ${latest?['heading']},\n'
-      '  speed: ${latest?['speed']},\n'
-      '  timestamp: ${latest?['timestamp']},\n'
-      '  receivedAt: ${latest?['receivedAt']}\n'
-      '}',
+          '  latitude: ${latest?['latitude']},\n'
+          '  longitude: ${latest?['longitude']},\n'
+          '  accuracy: ${latest?['accuracy']},\n'
+          '  heading: ${latest?['heading']},\n'
+          '  speed: ${latest?['speed']},\n'
+          '  timestamp: ${latest?['timestamp']},\n'
+          '  receivedAt: ${latest?['receivedAt']}\n'
+          '}',
     );
   }
 

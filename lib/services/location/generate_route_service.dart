@@ -28,7 +28,17 @@ class GenerateRouteService {
     }
   }
 
-  Future<RouteInfo> fetchRouteOnce({required String orderId}) async {
+  Future<RouteInfo> fetchRouteOnce({required String orderId}) =>
+      _fetch(orderId: orderId);
+
+  /// Reroute from the captain's current position after a real deviation.
+  /// Rate-limited by the caller; never called per GPS fix.
+  Future<RouteInfo> fetchRouteFrom({
+    required String orderId,
+    required LatLng origin,
+  }) => _fetch(orderId: orderId, origin: origin);
+
+  Future<RouteInfo> _fetch({required String orderId, LatLng? origin}) async {
     final String id = orderId.trim();
     if (id.isEmpty) {
       throw const ServerException('orderId is required for /generate-route');
@@ -38,13 +48,16 @@ class GenerateRouteService {
       AppLogger.i('Route', 'POST /generate-route orderId=$id');
       final Response<dynamic> response = await _apiClient.dio.post<dynamic>(
         '/generate-route',
-        data: {'orderId': id},
+        data: {
+          'orderId': id,
+          if (origin != null)
+            'origin': {'lat': origin.latitude, 'lng': origin.longitude},
+        },
       );
 
       final Map<String, dynamic> root =
           _asMap(response.data) ?? <String, dynamic>{};
-      final Map<String, dynamic> payload =
-          _asMap(root['route']) ?? root;
+      final Map<String, dynamic> payload = _asMap(root['route']) ?? root;
 
       final String encoded =
           (payload['encodedPolyline'] as String?)?.trim() ?? '';
@@ -68,11 +81,13 @@ class GenerateRouteService {
       AppLogger.i(
         'Route',
         'OK points=${points.length} distance=${distanceMeters}m duration=${durationSeconds}s '
-        'first=${points.first.latitude},${points.first.longitude}',
+            'first=${points.first.latitude},${points.first.longitude}',
       );
       return RouteInfo(
         polylinePoints: points,
-        distanceMeters: distanceMeters > 0 ? distanceMeters : _estimateMeters(points),
+        distanceMeters: distanceMeters > 0
+            ? distanceMeters
+            : _estimateMeters(points),
         durationSeconds: durationSeconds > 0 ? durationSeconds : 60,
         summary: 'backend:$id',
       );

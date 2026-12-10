@@ -2,6 +2,8 @@ import 'package:equatable/equatable.dart';
 
 import '../../../core/utils/polyline_decoder.dart';
 import '../../../services/realtime/location_update_parser.dart';
+import '../../../shared/map_motion/location_sample.dart';
+import '../../../shared/map_motion/tracking_session_manager.dart';
 import '../../../shared/models/lat_lng.dart';
 
 /// Pickup or drop pin from a Trackzen snapshot.
@@ -60,6 +62,10 @@ class PartnerLocation extends Equatable {
     required this.speed,
     required this.timestamp,
     this.receivedAt,
+    this.sequence,
+    this.captainId,
+    this.hasHeading = true,
+    this.hasSpeed = true,
   });
 
   final double latitude;
@@ -69,8 +75,25 @@ class PartnerLocation extends Equatable {
   final double speed;
   final DateTime timestamp;
   final String? receivedAt;
+  final int? sequence;
+  final String? captainId;
+  final bool hasHeading;
+  final bool hasSpeed;
 
   LatLng get coordinates => LatLng(latitude, longitude);
+
+  LocationSample toSample({required DateTime arrivedAt, String? orderId}) =>
+      LocationSample(
+        position: coordinates,
+        timestamp: timestamp,
+        receivedAt: arrivedAt,
+        rideId: orderId,
+        captainId: captainId,
+        headingDegrees: hasHeading ? heading : null,
+        speedMps: hasSpeed ? speed : null,
+        accuracyMeters: accuracy,
+        sequence: sequence,
+      );
 
   /// Backend speed is m/s.
   double get speedKmh => speed * 3.6;
@@ -80,7 +103,9 @@ class PartnerLocation extends Equatable {
   factory PartnerLocation.fromDynamic(dynamic data) {
     final ParsedPartnerLocation? parsed = parsePartnerLocation(data);
     if (parsed == null) {
-      throw const FormatException('Partner location is missing latitude/longitude');
+      throw const FormatException(
+        'Partner location is missing latitude/longitude',
+      );
     }
     final Map<String, dynamic>? map = asStringKeyMap(
       data is List && data.isNotEmpty ? data.first : data,
@@ -93,12 +118,25 @@ class PartnerLocation extends Equatable {
       speed: parsed.speedMps,
       timestamp: parsed.timestamp,
       receivedAt: map?['receivedAt']?.toString(),
+      sequence: parsed.sequence,
+      captainId: parsed.captainId,
+      hasHeading: parsed.hasHeading,
+      hasSpeed: parsed.hasSpeed,
     );
   }
 
   @override
-  List<Object?> get props =>
-      [latitude, longitude, accuracy, heading, speed, timestamp, receivedAt];
+  List<Object?> get props => [
+    latitude,
+    longitude,
+    accuracy,
+    heading,
+    speed,
+    timestamp,
+    receivedAt,
+    sequence,
+    captainId,
+  ];
 }
 
 /// Decoded `/generate-route` payload.
@@ -125,8 +163,9 @@ class RoadRoute extends Equatable {
     final Map<String, dynamic> root = asStringKeyMap(data) ?? {};
     final Map<String, dynamic> route = asStringKeyMap(root['route']) ?? root;
     final String encoded = (route['encodedPolyline'] as String?)?.trim() ?? '';
-    final List<LatLng> points =
-        encoded.isEmpty ? const [] : PolylineDecoder.decode(encoded);
+    final List<LatLng> points = encoded.isEmpty
+        ? const []
+        : PolylineDecoder.decode(encoded);
     return RoadRoute(
       distanceMeters: toInt(route['distanceMeters']) ?? 0,
       durationSeconds: parseDurationSeconds(route['duration']),
@@ -181,14 +220,14 @@ class TrackingOrder extends Equatable {
 
   @override
   List<Object?> get props => [
-        orderId,
-        customerId,
-        deliveryPartnerId,
-        status,
-        source,
-        destination,
-        latestLocation,
-      ];
+    orderId,
+    customerId,
+    deliveryPartnerId,
+    status,
+    source,
+    destination,
+    latestLocation,
+  ];
 }
 
 /// `location:update` envelope: `{ orderId, status, latestLocation }`.
@@ -196,11 +235,13 @@ class LocationUpdateEnvelope extends Equatable {
   const LocationUpdateEnvelope({
     required this.orderId,
     this.status,
+    this.captainId,
     required this.latestLocation,
   });
 
   final String orderId;
   final String? status;
+  final String? captainId;
   final PartnerLocation latestLocation;
 
   factory LocationUpdateEnvelope.fromDynamic(dynamic data) {
@@ -212,12 +253,15 @@ class LocationUpdateEnvelope extends Equatable {
     return LocationUpdateEnvelope(
       orderId: (map['orderId'] ?? '').toString(),
       status: map['status']?.toString(),
+      captainId:
+          (map['deliveryPartnerId'] ?? map['captainId'])?.toString() ??
+          location.captainId,
       latestLocation: location,
     );
   }
 
   @override
-  List<Object?> get props => [orderId, status, latestLocation];
+  List<Object?> get props => [orderId, status, captainId, latestLocation];
 }
 
 int parseDurationSeconds(dynamic value) {
@@ -249,4 +293,22 @@ int? toInt(dynamic value) {
   if (value is num) return value.round();
   if (value is String) return int.tryParse(value);
   return null;
+}
+
+/// Map stage for a Trackzen order status string.
+TrackingStage trackingStageForOrderStatus(String? status) {
+  final String value = (status ?? '').toLowerCase();
+  if (value.contains('cancel')) return TrackingStage.cancelled;
+  if (value.contains('complete') || value.contains('delivered')) {
+    return TrackingStage.completed;
+  }
+  if (value.contains('start') ||
+      value.contains('progress') ||
+      value.contains('picked') ||
+      value.contains('drop') ||
+      value.contains('destination')) {
+    return TrackingStage.toDestination;
+  }
+  if (value.contains('arriv')) return TrackingStage.atPickup;
+  return TrackingStage.toPickup;
 }

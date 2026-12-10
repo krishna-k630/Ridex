@@ -1,3 +1,4 @@
+import '../../shared/map_motion/location_sample.dart';
 import '../../shared/models/lat_lng.dart';
 
 /// Shared event contracts aligned with RideX Captain.
@@ -26,6 +27,10 @@ class DriverLocationUpdate {
     required this.accuracyMeters,
     required this.timestamp,
     required this.sequence,
+    this.captainId,
+    this.hasHeading = true,
+    this.hasSpeed = true,
+    this.receivedAt,
   });
 
   final String rideId;
@@ -34,8 +39,30 @@ class DriverLocationUpdate {
   final double headingDegrees;
   final double speedMps;
   final double accuracyMeters;
+
+  /// Captain device GPS time.
   final DateTime timestamp;
+
+  /// Publisher sequence; 0 when the publisher sent none.
   final int sequence;
+  final String? captainId;
+  final bool hasHeading;
+  final bool hasSpeed;
+
+  /// This phone's clock when the event arrived.
+  final DateTime? receivedAt;
+
+  LocationSample toSample() => LocationSample(
+    position: coordinates,
+    timestamp: timestamp,
+    receivedAt: receivedAt ?? DateTime.now(),
+    rideId: rideId,
+    captainId: captainId,
+    headingDegrees: hasHeading ? headingDegrees : null,
+    speedMps: hasSpeed ? speedMps : null,
+    accuracyMeters: accuracyMeters,
+    sequence: sequence > 0 ? sequence : null,
+  );
 }
 
 class RideRealtimeEvent {

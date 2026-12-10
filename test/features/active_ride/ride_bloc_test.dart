@@ -264,13 +264,20 @@ void main() {
     expect(bloc.state.routeDurationSeconds, 777);
 
     final List<LatLng> before = List<LatLng>.from(bloc.state.tripRoute);
-    realtime.emitLocation(
-      realtime.buildLocation(
-        rideId: 'ride_1',
-        coordinates: const LatLng(13.005, 77.505),
-        headingDegrees: 45,
-      ),
-    );
+    // The demo simulator shares this bus; stop it so only the "live" fixes
+    // below arrive. The fix is far from the last demo fix, so the gate
+    // accepts it once a second fix confirms the new location.
+    simulator.stop();
+    for (int i = 0; i < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      realtime.emitLocation(
+        realtime.buildLocation(
+          rideId: 'ride_1',
+          coordinates: const LatLng(13.005, 77.505),
+          headingDegrees: 45,
+        ),
+      );
+    }
     await _waitFor(
       bloc,
       (s) => s.driverPose?.coordinates == const LatLng(13.005, 77.505),
@@ -326,13 +333,18 @@ void main() {
     final List<LatLng> routeBefore = List<LatLng>.from(bloc.state.tripRoute);
     final String orderId = bloc.state.backendOrderId!;
 
-    realtime.emitLocation(
-      realtime.buildLocation(
-        rideId: orderId,
-        coordinates: const LatLng(12.971, 77.591),
-        headingDegrees: 90,
-      ),
-    );
+    // See above: stop the shared demo simulator and confirm the jump.
+    simulator.stop();
+    for (int i = 0; i < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      realtime.emitLocation(
+        realtime.buildLocation(
+          rideId: orderId,
+          coordinates: const LatLng(12.971, 77.591),
+          headingDegrees: 90,
+        ),
+      );
+    }
     await _waitFor(
       bloc,
       (s) => s.driverPose?.coordinates == const LatLng(12.971, 77.591),
