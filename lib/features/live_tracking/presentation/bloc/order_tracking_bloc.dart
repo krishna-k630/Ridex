@@ -246,7 +246,7 @@ class OrderTrackingBloc extends Bloc<OrderTrackingEvent, OrderTrackingState> {
 
   /// Reroutes are never faster than this (Routes API cost).
   static const Duration routeThrottle = MapAnimationConfig.minRerouteInterval;
-  static const Duration offlineAfter = Duration(seconds: 20);
+  static const Duration offlineAfter = Duration(seconds: 45);
 
   Future<void> _onStarted(
     OrderTrackingStarted event,

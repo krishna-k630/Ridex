@@ -60,6 +60,33 @@ void main() {
   });
 
   group('vehicle motion', () {
+    test('10 s publisher reporting ~0 speed: bike never pauses', () {
+      final VehicleMotionController motion = VehicleMotionController(
+        RouteProgressController(),
+      );
+      // ~8 m/s north, one fix every 10 s, speed field near zero as the web
+      // GPS page sends it.
+      for (int i = 0; i <= 3; i++) {
+        final DateTime t = at(i * 10000);
+        motion.ingest(
+          sample(LatLng(17.4400 + i * 0.00072, 78.38), at: t, speed: 0.15),
+          t,
+        );
+        if (i == 3) break;
+        double last = motion.pose!.position.latitude;
+        int stalled = 0;
+        for (int ms = 100; ms < 10000; ms += 100) {
+          motion.tick(t.add(Duration(milliseconds: ms)));
+          final double lat = motion.pose!.position.latitude;
+          if (i >= 1 && lat - last < 1e-7) stalled += 1;
+          last = lat;
+        }
+        // After the interval is measured the bike moves on every frame.
+        expect(stalled, 0, reason: 'segment $i');
+      }
+      expect(motion.measuredIntervalMs, closeTo(10000, 1));
+    });
+
     test('glides between fixes and stops at the last real fix', () {
       final VehicleMotionController motion = VehicleMotionController(
         RouteProgressController(),
@@ -349,7 +376,8 @@ void main() {
         );
         expect(snapshot, SampleRejection.outOfOrder);
         expect(gate.latest!.position, const LatLng(17.4405, 78.38));
-        expect(gate.isStale(at(5000 + 11000)), isTrue);
+        expect(gate.isStale(at(5000 + 26000)), isTrue);
+        expect(gate.isStale(at(5000 + 11000)), isFalse);
         expect(gate.isStale(at(5000 + 2000)), isFalse);
       },
     );

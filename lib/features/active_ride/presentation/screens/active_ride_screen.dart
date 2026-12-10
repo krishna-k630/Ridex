@@ -188,6 +188,7 @@ class _ActiveRideViewState extends State<_ActiveRideView>
                     Positioned.fill(
                       child: LiveTrackingMap(
                         route: state.activePolyline,
+                        previewRoute: state.previewPolyline,
                         stage: tracking || stage.ended
                             ? stage
                             : TrackingStage.toPickup,

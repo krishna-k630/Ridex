@@ -154,7 +154,11 @@ class TrackingSessionManager {
     hasRoute: route.hasRoute,
   );
 
+  /// Untracked context line (see [TrackingScene.previewRoute]).
+  List<LatLng> previewRoute = const <LatLng>[];
+
   TrackingScene scene() => TrackingScene(
+    previewRoute: previewRoute,
     vehicle: motion.pose,
     remainingRoute: remainingRoute(),
     stageTarget: stageTarget,

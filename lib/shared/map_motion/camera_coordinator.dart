@@ -32,6 +32,7 @@ class TrackingScene {
     required this.stageTarget,
     required this.remainingMeters,
     required this.vehicleTravelling,
+    this.previewRoute = const <LatLng>[],
   });
 
   final VehiclePose? vehicle;
@@ -44,11 +45,17 @@ class TrackingScene {
   /// The captain has really started moving (not GPS jitter).
   final bool vehicleTravelling;
 
+  /// Context line shown but not tracked (the trip route while the captain
+  /// is still coming to the pickup). Included in the overview framing.
+  final List<LatLng> previewRoute;
+
   bool get hasRoute => remainingRoute.length >= 2;
+  bool get hasAnyRoute => hasRoute || previewRoute.length >= 2;
 
   List<LatLng> get framePoints => <LatLng>[
     if (vehicle != null) vehicle!.position,
     ...remainingRoute,
+    ...previewRoute,
     if (stageTarget != null) stageTarget!,
   ];
 }
@@ -300,7 +307,7 @@ class CameraCoordinator {
         waited < MapAnimationConfig.initialDataWait) {
       return;
     }
-    if (!scene.hasRoute && waited < MapAnimationConfig.initialRouteWait) {
+    if (!scene.hasAnyRoute && waited < MapAnimationConfig.initialRouteWait) {
       // Give the route a moment so the first frame already shows it. Without
       // one (no route for this leg yet) the captain and the pin are framed.
       return;
